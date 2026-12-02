@@ -240,8 +240,33 @@ last run (two days back) plus every order that is `open` or `attention`, because
 noticing: a parcel arrives, a courier delivers, Unicommerce issues an invoice. `tick` is what the schedule calls
 (pg_cron `accounting-ledger-sync`, every 10 minutes): it does nothing unless `app_settings.ledger_sync_mode` is
 `live`; then it continues a part-done run, or starts a full run each night (23 h) or an incremental one each hour
-(55 min). A run that stops mid-way continues where it was; one that errors is marked `failed` and the next tick
-starts a new one.
+(55 min). A run that stops mid-way continues where it was. A scheduled run that errors (typically a Unicommerce
+timeout) is left `running` with the reason in `error` and continues at the same place on a later tick; the same
+place failing 6 times in a row marks it `failed`, and the next tick starts a new run. (Before 2 Dec 2026 any error
+marked the run `failed` at once and the next hourly run began from the first order again: 31 failed runs in the
+week to 1 Dec.) "Refresh now" (`sync`) still fails at once and says why.
+
+**Open orders are not re-read every hour (2 Dec 2026, `_shared/ledger-queue.ts`).** Every order the ledger reads is
+two or more Unicommerce calls (`saleorder/get`, then `invoice/details/get` for the sale and each return invoice),
+and Unicommerce's answer comes back to the edge function through the Supabase API, so it counts as egress. The free
+plan allows 5 GB a month and the project was at 6.2 GB (cycle 8 Nov to 8 Dec), 98.8% of it API responses, and
+growing with the number of open orders: the hourly run re-read all ~750 open orders (585 Myntra waiting for their
+payout, 164 Shopify), ~45,000 Unicommerce calls and ~250 MB a day. An open order only changes when something
+happens to it, so a **scheduled** incremental run (`tick`) now reads an open order again only when
+- its source says it changed after the ledger last read it (Shopify `updatedAt`, Unicommerce's order search
+  `updated`, against `ledger_orders.computed_at`, with 15 minutes of margin), or
+- `app_settings.ledger_open_reread_hours` (default **12**; `0` = no limit, the old behaviour; a number of hours)
+  have passed since it was read: the safety net for what nobody tells us about (a return received, a courier
+  delivery, an invoice issued), or
+- it is `attention` or `waiting_invoice` (always read: the answer may have changed), or
+- it is one of the orders the last run held back, or a Myntra order whose payouts changed (always read).
+
+Not limited: **Refresh now** and the automatic refresh after an upload (both call `sync`), the nightly full run, and a
+retry of held orders. So the worst case for an open order nothing visibly changed on is a ledger figure up to 12 h
+old; press Refresh now to see it now. The run's `summary` records `reread_hours` and `skipped_open` (how many open
+orders were left out) so the effect can be checked. To switch it off without a deploy:
+`update app_settings set value = to_jsonb('0'::text) where key = 'ledger_open_reread_hours'` (insert the row if it
+is not there).
 
 **First sync, 11 Oct 2026:** 352 orders and 2,164 lines in 92 s, none missing. Checks on the stored data: total
 debits equal total credits (₹10,73,329.05 each); every order's lines balance; all 279 complete orders net to zero;
@@ -461,7 +486,9 @@ the lines; the next recalculation books them).
 - **Refresh now** (admins only; the function checks the admin's sign-in) recalculates now: it calls `accounting-ledger`
   `{ action: "sync", kind: "incremental", budget_s: 40 }` again and again until it says `finished`, shows "Refreshing… N of M orders",
   then the page reloads and says "Ledger refreshed: M orders checked" (and how many orders are held back, if any). It is the same run
-  the hourly schedule does.
+  the hourly schedule does, except that it reads every open order, however recently it was read (the schedule skips open orders it read
+  in the last 12 h that have not changed, see "Open orders are not re-read every hour"). Each press reads ~750 orders, about 11 MB of the
+  Supabase egress allowance.
 - **Automatic refresh after an upload** (no prompt, no click): a successful, new GoKwik report on Bank & card, a new Velocity wallet
   ledger report or invoice on the Velocity page, and taking any of them back (delete) start the same refresh straight away, with the
   progress shown at the top of the page ("Updating the ledger after the GoKwik upload… 80 of 207 orders"). An upload that was already
