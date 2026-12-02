@@ -43,6 +43,10 @@
 //            app_settings.ledger_sync_mode is "live"; then it continues a part-done run, or
 //            starts a full run (each night) or an incremental one (each hour), or retries the
 //            orders the last run held back (a run of kind "manual" holding only those).
+//            A scheduled incremental run leaves out open orders that were read within
+//            app_settings.ledger_open_reread_hours (12) and have not changed since (startRun; it
+//            saves Supabase egress), and a scheduled run that errors is resumed on the next tick
+//            instead of failing (advance). `sync` (Refresh now) does neither: it reads every open order.
 //
 // An order whose inputs could not be had (Unicommerce or Velocity unreachable) is HELD BACK: not saved, its last
 // rows kept, and recorded in ledger_runs.summary.held as { key, order, why }. The next run queues those orders
@@ -56,6 +60,7 @@ import { buildFacts, buildMyntraFacts, istDate, returnedAfterSale, returnInvoice
 import { buildOrderLedger, type MyntraSettlement } from '../_shared/ledger.ts';
 import { settlementFacts, settlementFingerprint, type BankCredit, type SettlementLine } from '../_shared/myntra-settlement.ts';
 import { decideTick, ledgerRow } from '../_shared/ledger-store.ts';
+import { DEFAULT_OPEN_REREAD_HOURS, parseRereadHours, planReads, resumeDecision } from '../_shared/ledger-queue.ts';
 import { ucErrorText, ucPost } from '../_shared/unicommerce.ts';
 import { CORS, type Ctx as BaseCtx, cronKeyValid, gql, json, loadCtx, requireAdmin, secrets, setting, sleep } from '../_shared/shopify-admin.ts';
 import { Unreachable, type Held, type VelocityRec, heldKeys, lookupVelocity, partitionHeld, ucUnreachable } from '../_shared/upstream.ts';
@@ -276,14 +281,22 @@ async function tick(ctx: Ctx, body: any) {
     heldCount ? { startedAt: at(latest![0])!, count: heldCount } : null,
   );
   if (did === 'busy' || did === 'wait') return { mode, did };
-  const run = did === 'continue' ? running! : await startRun(ctx, did === 'retry' ? 'manual' : did);
-  return { mode, did, ...(await advance(ctx, run, budgetMs(body))) };
+  // Only the scheduled runs leave out open orders that were read recently and have not changed (see startRun).
+  const run = did === 'continue' ? running! : await startRun(ctx, did === 'retry' ? 'manual' : did, { gateOpen: true });
+  return { mode, did, ...(await advance(ctx, run, budgetMs(body), { resumable: true })) };
 }
 
 // The queue: every order updated since the start date (full) or since the last run (incremental),
 // plus every order that is still open or needs attention, because those change without Shopify
 // noticing (a parcel arrives, a courier delivers, Unicommerce issues an invoice).
-async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual') {
+//
+// A scheduled incremental run (opts.gateOpen) does not read an open order again if the ledger read it less than
+// app_settings.ledger_open_reread_hours ago (12; 0 = no limit, the old behaviour) and its source has not updated it
+// since: every order read is two or more Unicommerce calls whose answers come back through the Supabase API, and
+// reading ~750 unchanged open orders every hour was ~250 MB a day of the free plan's 5 GB egress (2 Dec 2026).
+// Orders that need attention or wait for an invoice, held-back retries, changed Myntra payouts, "Refresh now"
+// (`sync`) and the nightly full run are not limited. The rule and its tests: _shared/ledger-queue.ts.
+async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual', opts: { gateOpen?: boolean } = {}) {
   const cutoff = await setting(ctx.admin, 'accounting_start_date', '2026-10-01');
   // The orders the last finished run held back are queued again, whatever kind of run this is.
   const { data: prev } = await ctx.admin.from('ledger_runs').select('summary').eq('status', 'done').order('started_at', { ascending: false }).limit(1);
@@ -294,6 +307,10 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual') {
 
   let since = cutoff;
   let myntraError: string | null = null;
+  let skippedOpen = 0;
+  const rereadMs = kind === 'incremental' && opts.gateOpen
+    ? parseRereadHours(await setting(ctx.admin, 'ledger_open_reread_hours', String(DEFAULT_OPEN_REREAD_HOURS)))
+    : 0;
   // A "manual" run is the retry of held orders only: nothing else is listed.
   if (kind !== 'manual') {
     if (kind === 'incremental') {
@@ -301,12 +318,7 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual') {
       const { data } = await ctx.admin.from('ledger_runs').select('started_at').eq('status', 'done').neq('kind', 'manual').order('started_at', { ascending: false }).limit(1);
       if (data?.[0]) { const d = istDate(Date.parse(data[0].started_at) - 2 * 86_400_000); since = d > cutoff ? d : cutoff; }
     }
-    for (const id of await shopifyOrderIds(ctx, `updated_at:>=${since}`)) ids.add(id);
-    const { data: open } = await ctx.admin.from('ledger_orders').select('order_id, channel, channel_ref').in('status', ['open', 'attention', 'waiting_invoice']);      // a waiting order is looked at every run: its invoice may exist now
-    for (const r of open ?? []) {
-      if (r.channel === 'myntra' && r.channel_ref) myntra.add(String(r.channel_ref));
-      else if (r.order_id != null) ids.add(Number(r.order_id));
-    }
+    const listedShopify = await shopifyOrderIds(ctx, `updated_at:>=${since}`);
     // Myntra orders whose payouts a bank credit now proves (or whose payout lines changed) are read again even if the order is complete: a
     // returned order with its credit note is complete before Myntra's money is booked, and its bank, fee, TCS and TDS entries are new.
     // And an order that still holds payouts the reports no longer prove (a report was taken back) is read again to drop them.
@@ -323,17 +335,38 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual') {
     // Myntra orders: a full run reads every one since Myntra went live in Unicommerce; an incremental run those changed since the last run.
     const myntraFrom = await setting(ctx.admin, 'myntra_ledger_from', '2026-09-20');
     // A Unicommerce problem finding Myntra orders must not stop the Shopify orders: it is recorded on the run instead.
+    let listedMyntra: Array<{ code: string; updatedAt: number }> = [];
     try {
-      for (const c of await myntraCodes(ctx, kind === 'full' || since < myntraFrom ? myntraFrom : since, kind === 'full' ? 'CREATED' : 'UPDATED')) myntra.add(c);
+      listedMyntra = await myntraCodes(ctx, kind === 'full' || since < myntraFrom ? myntraFrom : since, kind === 'full' ? 'CREATED' : 'UPDATED');
     } catch (err) { myntraError = err instanceof Error ? err.message : String(err); }
+    // Every order that is still open, needs attention or waits for an invoice is read again, because those change without Shopify
+    // noticing (a waiting order is looked at every run: its invoice may exist now). Open ones that were read recently and that their
+    // source has not updated since are left out of a scheduled run (planReads).
+    const { data: open } = await ctx.admin.from('ledger_orders').select('order_id, channel, channel_ref, status, computed_at').in('status', ['open', 'attention', 'waiting_invoice']);
+    const plan = planReads({
+      now: Date.now(), rereadMs, listedShopify, listedMyntra,
+      stored: (open ?? []).map(r => ({
+        orderId: r.order_id != null ? Number(r.order_id) : null,
+        channel: String(r.channel), channelRef: r.channel_ref ? String(r.channel_ref) : null,
+        status: String(r.status), computedAt: Date.parse(String(r.computed_at)),
+      })),
+    });
+    for (const id of plan.shopify) ids.add(id);
+    for (const c of plan.myntra) myntra.add(c);
+    skippedOpen = plan.skippedOpen;
   }
   const queue: Array<number | string> = [...ids, ...[...myntra].map(c => `M:${c}`)];
-  const { data, error } = await ctx.admin.from('ledger_runs').insert({ kind, status: 'running', queue, total: queue.length, summary: { since, missing: [], held: [], retried: retry.length, ...(myntraError ? { myntra_error: myntraError.slice(0, 300) } : {}) } }).select('*').single();
+  const { data, error } = await ctx.admin.from('ledger_runs').insert({ kind, status: 'running', queue, total: queue.length, summary: { since, missing: [], held: [], retried: retry.length, ...(rereadMs > 0 ? { reread_hours: rereadMs / 3_600_000, skipped_open: skippedOpen } : {}), ...(myntraError ? { myntra_error: myntraError.slice(0, 300) } : {}) } }).select('*').single();
   if (error) throw new Error(`could not start a run: ${error.message}`);
   return data;
 }
 
-async function advance(ctx: Ctx, run: any, budget: number) {
+// `opts.resumable` (the scheduled tick): an error such as a Unicommerce timeout does not end the run. The orders already
+// saved stay saved and the next tick continues from where this call stopped; only the same place failing several times in a
+// row (_shared/ledger-queue.ts MAX_RESUMES) marks the run failed. Before, one 7-second timeout failed the run and the next
+// hourly run began again from the first order: 31 failed runs in a week, each re-reading hundreds of orders. "Refresh now"
+// (`sync`) is not resumable: it fails at once and says why, as it always did.
+async function advance(ctx: Ctx, run: any, budget: number, opts: { resumable?: boolean } = {}) {
   const started = Date.now();
   const queue: Array<number | string> = run.queue ?? [];       // Shopify order ids, and "M:<code>" for Myntra orders
   const missing: number[] = run.summary?.missing ?? [];
@@ -373,7 +406,7 @@ async function advance(ctx: Ctx, run: any, budget: number) {
         toClear.length = 0;
       }
       pos += chunk.length;
-      await ctx.admin.from('ledger_runs').update({ pos, updated_at: new Date().toISOString(), summary: { ...run.summary, missing, held } }).eq('id', run.id);
+      await ctx.admin.from('ledger_runs').update({ pos, error: null, updated_at: new Date().toISOString(), summary: { ...run.summary, missing, held, fail_pos: null, resumes: 0 } }).eq('id', run.id);
     }
     const finished = pos >= run.total;
     if (finished) {
@@ -387,20 +420,31 @@ async function advance(ctx: Ctx, run: any, budget: number) {
     return { run: run.id, kind: run.kind, finished, processed: pos, total: run.total, missing: missing.length, held: held.length, seconds: Math.round((Date.now() - started) / 1000) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const again = opts.resumable ? resumeDecision(run.summary, pos) : { resume: false, resumes: 0 };
+    if (again.resume) {
+      // Left running (status unchanged) with the reason on it; decideTick continues it on a later tick.
+      await ctx.admin.from('ledger_runs').update({ error: message.slice(0, 500), updated_at: new Date().toISOString(), summary: { ...run.summary, missing, held, fail_pos: pos, resumes: again.resumes } }).eq('id', run.id);
+      return { run: run.id, kind: run.kind, finished: false, paused: message.slice(0, 200), resumes: again.resumes, processed: pos, total: run.total, missing: missing.length, held: held.length, seconds: Math.round((Date.now() - started) / 1000) };
+    }
     await ctx.admin.from('ledger_runs').update({ status: 'failed', error: message.slice(0, 500), updated_at: new Date().toISOString() }).eq('id', run.id);
     throw err;
   }
 }
 
-async function shopifyOrderIds(ctx: Ctx, q: string): Promise<number[]> {
-  const ids: number[] = [];
+// Shopify order ids with the time Shopify says each was last updated (ms). A time that cannot be read counts as "now", so
+// the order is read rather than skipped.
+async function shopifyOrderIds(ctx: Ctx, q: string): Promise<Array<{ id: number; updatedAt: number }>> {
+  const ids: Array<{ id: number; updatedAt: number }> = [];
   let after: string | null = null;
   for (let page = 0; page < 40; page++) {
     const res = await gql(ctx, `query LedgerIds($q: String!, $after: String) {
-      orders(first: 250, after: $after, query: $q, sortKey: UPDATED_AT) { pageInfo { hasNextPage endCursor } nodes { legacyResourceId } }
+      orders(first: 250, after: $after, query: $q, sortKey: UPDATED_AT) { pageInfo { hasNextPage endCursor } nodes { legacyResourceId updatedAt } }
     }`, { q, after });
     const conn = res.data.orders;
-    for (const n of conn.nodes) ids.push(Number(n.legacyResourceId));
+    for (const n of conn.nodes) {
+      const t = Date.parse(String(n.updatedAt));
+      ids.push({ id: Number(n.legacyResourceId), updatedAt: Number.isFinite(t) ? t : Date.now() });
+    }
     if (!conn.pageInfo.hasNextPage) break;
     after = conn.pageInfo.endCursor;
   }
@@ -520,8 +564,10 @@ async function process(ctx: Ctx, orders: any[], shared?: Shared) {
 
 // The Unicommerce codes of Myntra orders created (or, for an incremental run, changed) since a date. Unicommerce's order
 // search takes at most 31 days at a time, and pages of 500.
-async function myntraCodes(ctx: Ctx, fromDate: string, dateType: 'CREATED' | 'UPDATED'): Promise<string[]> {
-  const out = new Set<string>();
+// Each code comes with the time Unicommerce says the order was last updated (ms; one that cannot be read counts as "now",
+// so the order is read rather than skipped).
+async function myntraCodes(ctx: Ctx, fromDate: string, dateType: 'CREATED' | 'UPDATED'): Promise<Array<{ code: string; updatedAt: number }>> {
+  const out = new Map<string, number>();
   const end = Date.now();
   const WINDOW = 30 * 86_400_000;
   for (let start = Date.parse(`${fromDate}T00:00:00+05:30`); start < end; start += WINDOW) {
@@ -532,11 +578,14 @@ async function myntraCodes(ctx: Ctx, fromDate: string, dateType: 'CREATED' | 'UP
         searchOptions: { displayLength: 500, displayStart },
       });
       if (!r?.successful) throw new Error(`Unicommerce Myntra order search failed: ${ucErrorText(r)}`);
-      for (const e of r.elements ?? []) out.add(String(e.code));
+      for (const e of r.elements ?? []) {
+        const t = Number(e.updated);
+        out.set(String(e.code), Math.max(out.get(String(e.code)) ?? 0, Number.isFinite(t) && t > 0 ? t : Date.now()));
+      }
       if ((r.elements ?? []).length < 500) break;
     }
   }
-  return [...out];
+  return [...out].map(([code, updatedAt]) => ({ code, updatedAt }));
 }
 
 // Myntra orders → ledger results. An order Unicommerce has not invoiced yet is left out (it is not a sale yet).
