@@ -47,9 +47,9 @@ export function parseRereadHours(value: unknown, fallback = DEFAULT_OPEN_REREAD_
 
 // A row of ledger_orders that a run looks at because of its status.
 export type StoredOrder = {
-  orderId: number | null;       // Shopify's order id; none for a Myntra order
-  channel: string;              // 'shopify' | 'myntra'
-  channelRef: string | null;    // Myntra: the Unicommerce order code
+  orderId: number | null;       // Shopify's order id; none for a marketplace order
+  channel: string;              // 'shopify', or a marketplace ('myntra', 'nykaa')
+  channelRef: string | null;    // a marketplace order: its Unicommerce order code
   status: string;               // 'open' | 'attention' | 'waiting_invoice'
   computedAt: number;           // ms since epoch: when the ledger last read and saved it
 };
@@ -67,7 +67,8 @@ export function mustRead(
   return now - row.computedAt >= rereadMs;
 }
 
-export type Listed = { shopify: Array<{ id: number; updatedAt: number }>; myntra: Array<{ code: string; updatedAt: number }> };
+// Marketplace orders (Myntra, Nykaa) are all Unicommerce orders: one list of their codes, whatever the marketplace (the codes do not clash).
+export type Listed = { shopify: Array<{ id: number; updatedAt: number }>; market: Array<{ code: string; updatedAt: number }> };
 
 // The orders of a run's queue (before the held-back retries and the Myntra payout changes, which are always added).
 //   listed   orders their source says were updated in the run's window, with the time they were updated
@@ -78,33 +79,33 @@ export function planReads(input: {
   now: number;
   rereadMs: number;
   listedShopify: Listed['shopify'];
-  listedMyntra: Listed['myntra'];
+  listedMarket: Listed['market'];
   stored: StoredOrder[];
-}): { shopify: number[]; myntra: string[]; skippedOpen: number } {
-  const { now, rereadMs, listedShopify, listedMyntra, stored } = input;
+}): { shopify: number[]; market: string[]; skippedOpen: number } {
+  const { now, rereadMs, listedShopify, listedMarket, stored } = input;
   const changedShopify = new Map<number, number>();
   for (const l of listedShopify) changedShopify.set(l.id, Math.max(changedShopify.get(l.id) ?? 0, l.updatedAt));
-  const changedMyntra = new Map<string, number>();
-  for (const l of listedMyntra) changedMyntra.set(l.code, Math.max(changedMyntra.get(l.code) ?? 0, l.updatedAt));
+  const changedMarket = new Map<string, number>();
+  for (const l of listedMarket) changedMarket.set(l.code, Math.max(changedMarket.get(l.code) ?? 0, l.updatedAt));
 
   const shopify = new Set<number>();
-  const myntra = new Set<string>();
+  const market = new Set<string>();
   const storedShopify = new Set<number>();
-  const storedMyntra = new Set<string>();
+  const storedMarket = new Set<string>();
   let skippedOpen = 0;
 
   for (const r of stored) {
-    if (r.channel === 'myntra' && r.channelRef) {
-      storedMyntra.add(r.channelRef);
-      if (mustRead(r, changedMyntra.get(r.channelRef), now, rereadMs)) myntra.add(r.channelRef); else skippedOpen++;
+    if (r.channel !== 'shopify' && r.channelRef) {
+      storedMarket.add(r.channelRef);
+      if (mustRead(r, changedMarket.get(r.channelRef), now, rereadMs)) market.add(r.channelRef); else skippedOpen++;
     } else if (r.orderId != null) {
       storedShopify.add(r.orderId);
       if (mustRead(r, changedShopify.get(r.orderId), now, rereadMs)) shopify.add(r.orderId); else skippedOpen++;
     }
   }
   for (const l of listedShopify) if (!storedShopify.has(l.id)) shopify.add(l.id);
-  for (const l of listedMyntra) if (!storedMyntra.has(l.code)) myntra.add(l.code);
-  return { shopify: [...shopify], myntra: [...myntra], skippedOpen };
+  for (const l of listedMarket) if (!storedMarket.has(l.code)) market.add(l.code);
+  return { shopify: [...shopify], market: [...market], skippedOpen };
 }
 
 // `summary` is the run's jsonb summary, `pos` the queue position the run stopped at (the start of the chunk that threw).

@@ -2,15 +2,15 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { localToday } from '../lib/constants';
 import { accountingStart, fetchGstMonth } from '../lib/gstData';
-import { buildGstReport, stateTable, monthsBetween, monthLabel, CHANNEL_LABEL, MYNTRA_ECO_GSTIN } from '../lib/gstReport';
-import { buildGstSheets, gstFileName } from '../lib/gstWorkbook';
+import { buildGstReport, stateTable, monthsBetween, monthLabel, CHANNEL_LABEL, ecoGstinOf } from '../lib/gstReport';
+import { buildGstSheets, gstFileName, marketplacesIn } from '../lib/gstWorkbook';
 import { downloadXlsx } from '../lib/xlsxWrite';
 import { Collapsible, Pagination, Pills, StatCard, useUrlParams } from '../components/AnalyticsKit';
 import { Download, Info, CheckCircle2, AlertCircle, AlertTriangle, RotateCcw } from 'lucide-react';
 
 // Analytics → GST. One month of sales for GSTR-1, worked out from the stored order ledger (never from payments):
 // a sale counts in the month the ORDER was placed, a return in the month its credit note is dated. State-wise and rate-wise,
-// Shopify and Myntra apart, with an Excel file of everything on the page. Rules and reasoning: docs/gst-view.md.
+// Shopify and each marketplace (Myntra, Nykaa Fashion) apart, with an Excel file of everything on the page. Rules and reasoning: docs/gst-view.md.
 
 const URL_DEFAULTS = { gmonth: '', gchan: 'all' };
 const inr = (n, digits = 0) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
@@ -22,7 +22,8 @@ const fmtDate = (d) => {
 };
 const tax = (b) => Math.round((b.igst + b.cgst + b.sgst) * 100) / 100;
 
-const CHANNEL_PILLS = [{ id: 'all', label: 'Both channels (Table 7)' }, { id: 'myntra', label: 'Myntra (Table 14)' }, { id: 'shopify', label: 'Shopify only' }];
+// All channels (Table 7), each marketplace the month has (Table 14: Myntra always, Nykaa once it sold), Shopify on its own.
+const channelPills = (report) => [{ id: 'all', label: 'All channels (Table 7)' }, ...marketplacesIn(report).map(m => ({ id: m.id, label: `${m.label} (Table 14)` })), { id: 'shopify', label: 'Shopify only' }];
 const CHECK_STYLE = {
   ok:    { icon: CheckCircle2,  cls: 'text-emerald-700' },
   info:  { icon: Info,          cls: 'text-sky-700' },
@@ -81,7 +82,12 @@ const docColumns = (extra = []) => [
 ];
 
 // ── The report for one month (no data loading here: the container passes a built report) ──────────────────────────
-export function GstReportView({ report, channel, onChannel, months, month, onMonth, onExport, loading, error, onReload }) {
+export function GstReportView({ report, channel: asked, onChannel, months, month, onMonth, onExport, loading, error, onReload }) {
+  const pills = useMemo(() => report ? channelPills(report) : [], [report]);
+  const channel = pills.some(x => x.id === asked) ? asked : 'all';
+  const markets = report ? marketplacesIn(report).map(m => m.label) : [];
+  const marketList = markets.length <= 1 ? markets.join('') : `${markets.slice(0, -1).join(', ')} and ${markets[markets.length - 1]}`;
+  const eco = ecoGstinOf(channel);
   const inChannel = useCallback((x) => channel === 'all' || x.channel === channel, [channel]);
   const table = useMemo(() => report ? stateTable(report, channel) : null, [report, channel]);
   const docs = useMemo(() => report ? {
@@ -104,7 +110,7 @@ export function GstReportView({ report, channel, onChannel, months, month, onMon
           <button type="button" onClick={onReload} disabled={loading} title="Read the stored ledger again" className="inline-flex items-center gap-1 h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500 disabled:opacity-50">
             <RotateCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Reload
           </button>
-          <button type="button" onClick={onExport} disabled={!report || loading} title="Everything for the month, both channels, as an Excel file" className="inline-flex items-center gap-1 h-8 px-3 text-xs rounded-md bg-stone-900 text-white hover:bg-stone-700 disabled:opacity-40">
+          <button type="button" onClick={onExport} disabled={!report || loading} title="Everything for the month, every channel, as an Excel file" className="inline-flex items-center gap-1 h-8 px-3 text-xs rounded-md bg-stone-900 text-white hover:bg-stone-700 disabled:opacity-40">
             <Download className="w-3.5 h-3.5" /> Download Excel
           </button>
         </div>
@@ -120,11 +126,11 @@ export function GstReportView({ report, channel, onChannel, months, month, onMon
       {report && T && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Pills options={CHANNEL_PILLS} value={channel} onChange={onChannel} />
+            <Pills options={pills} value={channel} onChange={onChannel} />
             <div className="text-[11px] text-stone-500 max-w-2xl sm:text-right">
-              {channel === 'all' && <>Shopify and Myntra together, by state and rate: the figures for GSTR-1 <b>Table 7</b> (B2C). Myntra's sales belong here too.</>}
-              {channel === 'myntra' && <>Myntra collects TCS under section 52, so GSTR-1 <b>Table 14(a)</b> also asks for a summary of these sales under its GSTIN {MYNTRA_ECO_GSTIN}. They are already in Table 7 (use "Both channels" for that); do not leave them out of it.</>}
-              {channel === 'shopify' && <>Shopify's sales on their own. This is not a GSTR-1 table: Table 7 needs Myntra's sales as well.</>}
+              {channel === 'all' && <>Shopify and {marketList} together, by state and rate: the figures for GSTR-1 <b>Table 7</b> (B2C). The marketplaces' sales belong here too.</>}
+              {channel !== 'all' && channel !== 'shopify' && <>{CHANNEL_LABEL[channel]} collects TCS under section 52, so GSTR-1 <b>Table 14(a)</b> also asks for a summary of these sales under its GSTIN {eco ? eco : <b className="text-amber-800">(not known yet: read it on the GST portal, GSTR-2A, TCS credits)</b>}. They are already in Table 7 (use "All channels" for that); do not leave them out of it.</>}
+              {channel === 'shopify' && <>Shopify's sales on their own. This is not a GSTR-1 table: Table 7 needs {marketList}'s sales as well.</>}
             </div>
           </div>
 

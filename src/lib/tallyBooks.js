@@ -19,7 +19,7 @@ export const BOOKS = {
   godown: 'Main Location', batch: 'Primary Batch',
   purchaseGroup: 'Purchase Accounts',                                              // a Tally GROUP: a payment filed here must be linked to a supplier
   // Receivables the order ledger already posts the bank credits of (one Receipt per UTR): these bank credits make no second voucher.
-  orderLedgers: new Set(['Easebuzz Private Limited', 'COD receivable (Velocity)', 'Razorpay Payment Private Limited', 'Myntra receivable (order control)']),
+  orderLedgers: new Set(['Easebuzz Private Limited', 'COD receivable (Velocity)', 'Razorpay Payment Private Limited', 'Myntra receivable (order control)', 'Nykaa receivable (order control)']),
   ourState: 'Uttar Pradesh',
   card: 'Rohan (Director Personal Credit Card)',                                   // the founder's card: the ledger the card journal credits
   parking: 'INPUT NOT CLAIMED FOR INV NOT IN 2A',                                  // input GST of a bill its supplier has not filed (not in GSTR-2B) waits here

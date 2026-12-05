@@ -6,7 +6,7 @@ import { Package, Scissors, Plus, Search, X, CheckCircle2, TrendingDown, Boxes, 
 import { useAuth } from './contexts/AuthContext';
 import { usePermissions } from './contexts/PermissionsContext';
 import { supabase } from './lib/supabase';
-import { myntraSyncNote, velocitySplit } from './lib/pipelineVelocity';
+import { marketplaceSyncNote, velocitySplit } from './lib/pipelineVelocity';
 import UserManagementPage from './pages/UserManagementPage';
 import ShopifyInventoryPage from './pages/ShopifyInventoryPage';
 import LedgerSection from './pages/LedgerSection';
@@ -32,7 +32,7 @@ import MyntraSection from './pages/MyntraSection';
 //     promise; the cache is updated for the next open.
 //   - A module-level in-flight promise deduplicates concurrent callers so the
 //     network request is made at most once even when multiple effects fire.
-const _PIPELINE_CACHE_KEY = 'brune_pipeline_health_v5';
+const _PIPELINE_CACHE_KEY = 'brune_pipeline_health_v6';
 const _PIPELINE_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 let _pipelineInflight = null;
 
@@ -3631,7 +3631,7 @@ function HomePage({ stats, inventory, fabricTypes, runs, productionBatches, cost
             <div>
               <div className="text-xs font-medium text-stone-700 mb-1">Velocity lookback window</div>
               <div className="text-xs text-stone-400 mb-2">
-                Days of Shopify and Myntra sales used to compute daily velocity (the same window for both). Shorter = more reactive to recent trends.
+                Days of Shopify, Myntra and Nykaa sales used to compute daily velocity (the same window for all). Shorter = more reactive to recent trends.
                 Takes effect as soon as you save.
               </div>
               <div className="flex gap-2">
@@ -3668,7 +3668,7 @@ function HomePage({ stats, inventory, fabricTypes, runs, productionBatches, cost
                 if (![7, 14, 30].includes(vlb)) return;
                 setSettingsSaving(true);
                 // Invalidate pipeline health cache so new thresholds take effect immediately
-                try { localStorage.removeItem('brune_pipeline_health_v5'); } catch {}
+                try { localStorage.removeItem('brune_pipeline_health_v6'); } catch {}
                 await saveAlertSettings({ rolls_threshold: rt, thans_threshold_m: ttm, production_lead_days: pld, cutting_lead_days: cld, fabric_lead_days: fld, safety_buffer_days: sbd, overdue_batch_days: obd, velocity_lookback_days: vlb });
                 setSettingsForm(null);
                 setSettingsSaving(false);
@@ -5293,7 +5293,7 @@ function PipelineHealthView({
   const ALERT_ORDER = { critical: 0, warning: 1, watch: 2, ok: 3 };
   const enriched = pipelineHealthData;
 
-  // How fresh the Myntra part of the velocity is (written by the myntra-velocity job after each run).
+  // How fresh the marketplaces' part of the velocity is (Myntra, Nykaa: written by the myntra-velocity job after each run).
   const [myntraLastRun, setMyntraLastRun] = useState(null);
   useEffect(() => {
     let live = true;
@@ -5302,7 +5302,7 @@ function PipelineHealthView({
       .catch(() => {});
     return () => { live = false; };
   }, []);
-  const myntraNote = myntraSyncNote(myntraLastRun);
+  const myntraNote = marketplaceSyncNote(myntraLastRun);
   const filtered = enriched
     .filter(r => {
       if (pipelineActiveRunsOnly && !r.has_active_run) return false;
@@ -5326,7 +5326,7 @@ function PipelineHealthView({
   return (
     <div className="space-y-3">
       <div className="text-xs text-stone-500 px-0.5">
-        Size-level pipeline status. Effective days = (stock + pieces in production) ÷ daily velocity. Stock is the one pool Unicommerce pushes to Shopify and Myntra, so velocity is Shopify and Myntra sales together (returns taken off once received back). Thresholds based on your configured lead times.
+        Size-level pipeline status. Effective days = (stock + pieces in production) ÷ daily velocity. Stock is the one pool Unicommerce pushes to Shopify, Myntra and Nykaa, so velocity is their sales together (returns taken off once received back). Thresholds based on your configured lead times.
         <div className={`mt-1 ${myntraNote.tone === 'warn' ? 'text-orange-600 font-medium' : 'text-stone-400'}`}>{myntraNote.text}</div>
       </div>
 
@@ -5532,10 +5532,10 @@ function PipelineHealthView({
                 <thead>
                   <tr className="border-b border-stone-100 bg-stone-50 text-xs text-stone-500 uppercase tracking-wide">
                     <th className="text-left px-4 py-3 font-medium">Style · Size</th>
-                    <th className="text-right px-4 py-3 font-medium" title="One pool: Unicommerce pushes the same count to Shopify and Myntra">Stock</th>
+                    <th className="text-right px-4 py-3 font-medium" title="One pool: Unicommerce pushes the same count to Shopify, Myntra and Nykaa">Stock</th>
                     <th className="text-right px-4 py-3 font-medium">
                       Velocity/day
-                      <span className="block text-[10px] font-normal normal-case tracking-normal text-stone-400">Shopify + Myntra</span>
+                      <span className="block text-[10px] font-normal normal-case tracking-normal text-stone-400">Shopify + Myntra + Nykaa</span>
                     </th>
                     <th className="text-right px-4 py-3 font-medium">Effective Days</th>
                     <th className="text-right px-4 py-3 font-medium">Available</th>

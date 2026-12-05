@@ -1,14 +1,17 @@
-// myntra-velocity v1
-// Keeps public.myntra_order_lines current: one row per piece of every Myntra order in Unicommerce (channel MYNTRAPPMP),
-// so pipeline_health() can add Myntra's sales to Shopify's when it works out the days of stock left (migration 038).
+// myntra-velocity v2
+// Keeps public.myntra_order_lines current: one row per piece of every marketplace order in Unicommerce (Myntra, channel MYNTRAPPMP,
+// and Nykaa Fashion, channel NYKAA_FASHION: the list is _shared/marketplaces.ts), so pipeline_health() can add the marketplaces' sales
+// to Shopify's when it works out the days of stock left (migrations 038, 056). The table keeps its name; `channel` says which.
 // Rules (which orders to read, how an order becomes rows): _shared/channel-velocity.ts (tested).
 //
-// Each run:
-//   1. searches the Myntra orders created in the last 75 days (30 days of velocity + 45 days in which an old order can still be returned)
+// Each run, for each marketplace on its own (a problem with one is recorded and the others still run):
+//   1. lists the orders created in the last 75 days (30 days of velocity + 45 days in which an old order can still be returned):
+//      Myntra by its order search; Nykaa by its shipping packages (_shared/marketplace-orders.ts: Unicommerce's order search fails on
+//      Nykaa orders), all of them on the first run and afterwards only those updated since the last good run, plus the stored ones
 //   2. reads from Unicommerce only the orders that need it: new ones, ones Unicommerce says changed, and young ones that could still
 //      be returned and were last read over 6 hours ago (a return does not necessarily change the order's own `updated` time)
-//   3. saves one row per piece: SKU, order date, cancelled or not, and whether a return is expected or has been received
-//   Orders not read in a run (more than 60, or out of time) wait for the next one.
+//   3. saves one row per piece: marketplace, SKU, order date, cancelled or not, and whether a return is expected or has been received
+//   Orders not read in a run (more than 60 a marketplace, or out of time) wait for the next one.
 //
 // Every Unicommerce call goes through public.uc_post (ucPost), never straight from here. This function only READS Unicommerce.
 //
@@ -18,13 +21,18 @@
 //   sync     — the scheduled run; { days? } widens the search (up to 120) for a backfill
 //   status   — what is stored and how the last run went
 // With the cron key and no action a run is made; with a JWT and no action the status is returned.
+//
+// The summary saved in app_settings.myntra_velocity_last_run: { at, ok, days, channels: { myntra: {...}, nykaa: {...} }, error?, ms },
+// and Myntra's own figures at the top level as before (found, read, pieces, waiting, failed, skipped_items).
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { CORS, cronKeyValid, json, requireAdmin } from '../_shared/shopify-admin.ts';
 import { ucErrorText, ucPost } from '../_shared/unicommerce.ts';
+import { MARKETPLACES, type Marketplace, type MarketplaceId } from '../_shared/marketplaces.ts';
+import { listOrders } from '../_shared/marketplace-orders.ts';
 import {
-  CHANNEL, DAY_MS, LOOKBACK_DAYS, MAX_FETCH, isOpen, linesFromOrder, ordersToFetch, searchWindows,
+  DAY_MS, LOOKBACK_DAYS, MAX_FETCH, isOpen, linesFromOrder, ordersToFetch, packageListing, withStored,
   type KnownOrder, type Line,
 } from '../_shared/channel-velocity.ts';
 
@@ -66,23 +74,62 @@ async function dispatch(admin: SupabaseClient, body: any) {
 
 async function sync(admin: SupabaseClient, days: number) {
   const startedAt = Date.now();
+  const fromMs = startedAt - days * DAY_MS;
+  const { data: last } = await admin.from('app_settings').select('value').eq('key', LAST_RUN_KEY).maybeSingle();
+  const channels: Record<string, ChannelRun> = {};
+  // Each marketplace gets an equal share of the run's time; one that finishes early leaves the rest to the next.
+  for (const [i, mp] of MARKETPLACES.entries()) {
+    const deadline = startedAt + Math.round(RUN_BUDGET_MS * (i + 1) / MARKETPLACES.length);
+    // A backfill (`days` other than the usual) lists everything again, whatever the last run was.
+    const lastOkAt = days === LOOKBACK_DAYS ? ((last?.value as any)?.channels?.[mp.id]?.ok_at ?? null) : null;
+    channels[mp.id] = await syncChannel(admin, mp, fromMs, startedAt, deadline, lastOkAt);
+  }
+  const bad = MARKETPLACES.filter(m => !channels[m.id].ok);
+  const m = channels.myntra;
+  const summary = {
+    at: new Date().toISOString(), ok: !bad.length, days,
+    // Myntra's figures where they always were (earlier runs, the status action)
+    found: m.found ?? 0, read: m.read ?? 0, pieces: m.pieces ?? 0, waiting: m.waiting ?? 0, failed: m.failed ?? [], skipped_items: m.skipped_items ?? [],
+    channels,
+    ...(bad.length ? { error: bad.map(x => `${x.label}: ${channels[x.id].error}`).join(' · ').slice(0, 500) } : {}),
+    ms: Date.now() - startedAt,
+  };
+  await record(admin, summary);
+  return summary;
+}
+
+type ChannelRun = {
+  ok: boolean; ok_at?: string | null; listed_by?: string; found?: number; read?: number; pieces?: number; waiting?: number;
+  failed?: string[]; skipped_items?: string[]; error?: string;
+};
+
+async function syncChannel(admin: SupabaseClient, mp: Marketplace, fromMs: number, startedAt: number, deadline: number, lastOkAt: string | null): Promise<ChannelRun> {
   try {
-    const fromMs = startedAt - days * DAY_MS;
-    const elements = await searchOrders(admin, fromMs, startedAt);
-    const known = await knownOrders(admin, fromMs);
+    const known = await knownOrders(admin, mp.id, fromMs);
+    const post = (path: string, body: unknown) => ucPost(admin, path, body);
+    let elements: Array<{ code: string; created: number; updated: number }>;
+    let listedBy: string;
+    if (mp.listBy === 'packages') {
+      const plan = packageListing(lastOkAt, known.size, fromMs, startedAt);
+      elements = withStored(await listOrders(post, mp, { fromMs: plan.fromMs, toMs: startedAt, dateType: plan.dateType }), known);
+      listedBy = plan.dateType === 'CREATED' ? 'every package' : `packages updated since ${new Date(plan.fromMs).toISOString()}`;
+    } else {
+      elements = await listOrders(post, mp, { fromMs, toMs: startedAt, dateType: 'CREATED' });
+      listedBy = 'order search';
+    }
     const todo = ordersToFetch(elements, known, startedAt);
 
     let read = 0, lines = 0;
     const failed: string[] = [];
     const skipped: string[] = [];
     for (const code of todo.slice(0, MAX_FETCH)) {
-      if (Date.now() - startedAt > RUN_BUDGET_MS) break;
+      if (Date.now() > deadline) break;
       let so: any;
       try { so = await ucPost(admin, '/services/rest/v1/oms/saleorder/get', { code }); }
       catch (err) { so = { successful: false, errors: [{ description: err instanceof Error ? err.message : String(err) }] }; }
       if (!so?.successful || !so.saleOrderDTO) { failed.push(`${code}: ${ucErrorText(so)}`); continue; }
 
-      const parsed = linesFromOrder(so.saleOrderDTO);
+      const parsed = linesFromOrder(so.saleOrderDTO, mp.id);
       skipped.push(...parsed.skipped);
       if (parsed.lines.length) {
         const now = new Date().toISOString();
@@ -92,17 +139,16 @@ async function sync(admin: SupabaseClient, days: number) {
       read++;
       lines += parsed.lines.length;
     }
-
-    const summary = {
-      at: new Date().toISOString(), ok: true, days, found: elements.length, read, pieces: lines,
+    // The next listing of a package-listed channel starts from this run only if this run read everything it found to read: an order
+    // left for later (out of time, more than MAX_FETCH, a failed read) must still be in the next run's list.
+    const complete = read === todo.length && !failed.length;
+    return {
+      ok: true, ok_at: complete ? new Date(startedAt).toISOString() : lastOkAt, listed_by: listedBy, found: elements.length, read, pieces: lines,
       waiting: Math.max(0, todo.length - read - failed.length), failed: failed.slice(0, 5), skipped_items: skipped.slice(0, 10),
-      ms: Date.now() - startedAt,
     };
-    await record(admin, summary);
-    return summary;
   } catch (err) {
-    await record(admin, { at: new Date().toISOString(), ok: false, error: err instanceof Error ? err.message : String(err), ms: Date.now() - startedAt });
-    throw err;
+    // The last good run stays the one the next listing starts from.
+    return { ok: false, ok_at: lastOkAt, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
   }
 }
 
@@ -110,33 +156,13 @@ async function record(admin: SupabaseClient, value: Record<string, unknown>) {
   await admin.from('app_settings').upsert({ key: LAST_RUN_KEY, value }, { onConflict: 'key' });
 }
 
-// Every Myntra order created between the two instants, with the times Unicommerce gives it.
-async function searchOrders(admin: SupabaseClient, fromMs: number, toMs: number): Promise<Array<{ code: string; created: number; updated: number }>> {
-  const found = new Map<string, { code: string; created: number; updated: number }>();
-  for (const [from, to] of searchWindows(fromMs, toMs)) {
-    for (let displayStart = 0; ; displayStart += 500) {
-      const r = await ucPost(admin, '/services/rest/v1/oms/saleOrder/search', {
-        channel: CHANNEL, dateType: 'CREATED', fromDate: new Date(from).toISOString(), toDate: new Date(to).toISOString(),
-        searchOptions: { displayLength: 500, displayStart },
-      });
-      if (!r?.successful) throw new Error(`Unicommerce Myntra order search failed: ${ucErrorText(r)}`);
-      for (const e of r.elements ?? []) {
-        const created = Number(e.created) || 0;
-        found.set(String(e.code), { code: String(e.code), created, updated: Number(e.updated) || created });
-      }
-      if ((r.elements ?? []).length < 500) break;
-    }
-  }
-  return [...found.values()];
-}
-
-// What is already stored for the orders in the range, one entry per order.
-async function knownOrders(admin: SupabaseClient, fromMs: number): Promise<Map<string, KnownOrder>> {
+// What is already stored for one marketplace's orders in the range, one entry per order.
+async function knownOrders(admin: SupabaseClient, channel: MarketplaceId, fromMs: number): Promise<Map<string, KnownOrder>> {
   const byOrder = new Map<string, Array<{ ordered_ms: number; updated_ms: number; synced_ms: number } & Pick<Line, 'cancelled' | 'return_state'>>>();
   for (let from = 0; ; from += 1000) {
     const { data, error } = await admin.from('myntra_order_lines')
       .select('order_code, ordered_at, uc_updated_at, synced_at, cancelled, return_state')
-      .gte('ordered_at', new Date(fromMs).toISOString()).order('item_code').range(from, from + 999);
+      .eq('channel', channel).gte('ordered_at', new Date(fromMs).toISOString()).order('item_code').range(from, from + 999);
     if (error) throw new Error(`could not read the stored pieces: ${error.message}`);
     for (const r of data ?? []) {
       const rows = byOrder.get(r.order_code as string) ?? [];
@@ -163,25 +189,28 @@ async function knownOrders(admin: SupabaseClient, fromMs: number): Promise<Map<s
 // ── Status ────────────────────────────────────────────────────────────────────────────────────
 
 async function status(admin: SupabaseClient) {
-  const count = async (apply: (q: any) => any) => {
-    const { count: n, error } = await apply(admin.from('myntra_order_lines').select('item_code', { count: 'exact', head: true }));
-    if (error) throw new Error(error.message);
-    return n ?? 0;
-  };
-  const edge = async (ascending: boolean) => {
-    const { data } = await admin.from('myntra_order_lines').select('ordered_at').order('ordered_at', { ascending }).limit(1);
-    return data?.[0]?.ordered_at ?? null;
-  };
   const since30 = new Date(Date.now() - 30 * DAY_MS).toISOString();
+  const channels: Record<string, unknown> = {};
+  for (const mp of MARKETPLACES) {
+    const count = async (apply: (q: any) => any) => {
+      const { count: n, error } = await apply(admin.from('myntra_order_lines').select('item_code', { count: 'exact', head: true }).eq('channel', mp.id));
+      if (error) throw new Error(error.message);
+      return n ?? 0;
+    };
+    const edge = async (ascending: boolean) => {
+      const { data } = await admin.from('myntra_order_lines').select('ordered_at').eq('channel', mp.id).order('ordered_at', { ascending }).limit(1);
+      return data?.[0]?.ordered_at ?? null;
+    };
+    channels[mp.id] = {
+      pieces: await count(q => q),
+      cancelled: await count(q => q.eq('cancelled', true)),
+      return_expected: await count(q => q.eq('return_state', 'expected')),
+      return_received: await count(q => q.eq('return_state', 'received')),
+      sold_last_30_days: await count(q => q.eq('cancelled', false).gte('ordered_at', since30)),
+      first_order: await edge(true),
+      last_order: await edge(false),
+    };
+  }
   const { data: last } = await admin.from('app_settings').select('value').eq('key', LAST_RUN_KEY).maybeSingle();
-  return {
-    pieces: await count(q => q),
-    cancelled: await count(q => q.eq('cancelled', true)),
-    return_expected: await count(q => q.eq('return_state', 'expected')),
-    return_received: await count(q => q.eq('return_state', 'received')),
-    sold_last_30_days: await count(q => q.eq('cancelled', false).gte('ordered_at', since30)),
-    first_order: await edge(true),
-    last_order: await edge(false),
-    last_run: last?.value ?? null,
-  };
+  return { channels, last_run: last?.value ?? null };
 }

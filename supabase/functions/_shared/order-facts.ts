@@ -14,6 +14,7 @@
 import type { Facts, PlaceOfSupply } from './ledger.ts';
 import { resolveState } from './gst-states.ts';
 import { parseNote } from './shipments.ts';
+import { marketplaceById, marketplaceByChannel, type MarketplaceId } from './marketplaces.ts';
 
 type Return = NonNullable<Facts['returns']>[number];
 
@@ -339,19 +340,21 @@ export function buildFacts(inp: RawInputs): Built {
   };
 }
 
-// ── Myntra ────────────────────────────────────────────────────────────────────────────────────
-// A Myntra order lives only in Unicommerce (channel MYNTRAPPMP). Everything comes from there: the sale invoice (number,
-// amounts, tax) and, when a parcel comes back, the return invoice. Myntra is a marketplace: the invoice is to the END CUSTOMER
-// (B2C; the customer's state decides IGST or CGST+SGST), but Myntra collects the payment and pays us later, so the order's
-// control account is "Myntra receivable", a clearing account like a gateway's. What Myntra then pays (net of its own fees,
-// TCS and TDS) is matched later from its settlement reports, so until then a sold order stays open ("awaiting settlement").
-//   - Booked on Myntra's own order time (displayOrderDateTime, IST), like a Shopify order is booked on its order date,
+// ── Marketplaces (Myntra, Nykaa Fashion) ─────────────────────────────────────────────────────────
+// A marketplace order lives only in Unicommerce (Myntra: channel MYNTRAPPMP; Nykaa Fashion: NYKAA_FASHION; the list is marketplaces.ts).
+// Everything comes from there: the sale invoice (number, amounts, tax) and, when a parcel comes back, the return invoice. A marketplace
+// is not a gateway: the invoice is to the END CUSTOMER (B2C; the customer's state decides IGST or CGST+SGST), but the marketplace
+// collects the payment and pays us later, so the order's control account is its own receivable ("Myntra receivable", "Nykaa
+// receivable"), a clearing account like a gateway's. What it then pays (net of its own fees, TCS and TDS) is matched later from its
+// settlement reports (Myntra today), so until then a sold order stays open ("awaiting settlement").
+//   - Booked on the marketplace's own order time (displayOrderDateTime, IST), like a Shopify order is booked on its order date,
 //     but never before `bookFrom` (the first day of the books): September's books had no Myntra sales, so the few
 //     orders placed before it are booked on that day.
-//   - The order's name is its Unicommerce invoice number (a Myntra order enters the ledger only once it is invoiced).
+//   - The order's name is its Unicommerce invoice number (a marketplace order enters the ledger only once it is invoiced).
 //   - Myntra's own customer charge (the "GT charge") is not ours and is not on the invoice.
 
-export type MyntraInputs = {
+export type MarketplaceInputs = {
+  channel?: MarketplaceId;              // which marketplace; absent = the order's own Unicommerce channel, else Myntra
   sellerState?: string;                 // province code of the warehouse, e.g. 'UP' (to check the invoice's kind of GST against the state)
   today: string;                        // IST date
   bookFrom: string;                     // first day of the books (accounting_start_date)
@@ -370,18 +373,19 @@ export function returnInvoiceRequest(r: { code?: unknown; type?: unknown }, pack
   return /customer/i.test(String(r?.type ?? '')) ? { reversePickupCode: String(r.code), return: true } : { shippingPackageCode: packageCode, return: true };
 }
 
-/** A cancelled Unicommerce order that has a received customer return with a return invoice: sold, then returned (see buildMyntraFacts). */
+/** A cancelled Unicommerce order that has a received customer return with a return invoice: sold, then returned (see buildMarketplaceFacts). */
 export function returnedAfterSale(o: any): boolean {
   return o?.status === 'CANCELLED' && (o.returns ?? []).some((r: any) => r?.statusCode !== 'CANCELLED' && !!r?.returnInvoiceDisplayCode);
 }
 
-export function buildMyntraFacts(inp: MyntraInputs): Built {
+export function buildMarketplaceFacts(inp: MarketplaceInputs): Built {
   const o = inp.uc.order;
   const notes: string[] = [];
   const code = String(o.code);
+  const mp = marketplaceById(inp.channel) ?? marketplaceByChannel(o?.channel) ?? marketplaceById('myntra')!;
   const sale = inp.uc.saleInvoice;
   const name = String(sale?.displayCode ?? (o.shippingPackages ?? []).find((p: any) => p?.invoiceDisplayCode)?.invoiceDisplayCode ?? '');
-  const base: Facts = { order: name, channel: 'myntra', channelRef: code, rate: 0.05, igst: true, goods: 0, codFee: 0, saleDate: istDate(Number(o.displayOrderDateTime ?? o.created)) };
+  const base: Facts = { order: name, channel: mp.id, channelRef: code, rate: 0.05, igst: true, goods: 0, codFee: 0, saleDate: istDate(Number(o.displayOrderDateTime ?? o.created)) };
   if (!name) {
     // Not invoiced yet: listed as waiting (named by its Unicommerce order code, it has no invoice number) unless it was cancelled
     // first, when there is nothing to show.
@@ -410,7 +414,7 @@ export function buildMyntraFacts(inp: MyntraInputs): Built {
   const ordered = istDate(Number(o.displayOrderDateTime ?? o.created));
   const invoiceDate = istDate(Number(sale.created));
   const saleDate = ordered < inp.bookFrom ? inp.bookFrom : ordered;
-  if (saleDate !== ordered) notes.push(`placed on ${ordered}, before the books started: booked on ${saleDate} (the earlier months' books had no Myntra sales)`);
+  if (saleDate !== ordered) notes.push(`placed on ${ordered}, before the books started: booked on ${saleDate} (the earlier months' books had no ${mp.label} sales)`);
   else if (invoiceDate.slice(0, 7) !== saleDate.slice(0, 7)) notes.push(`sale booked on the order date ${saleDate}; the Unicommerce invoice ${name} is dated ${invoiceDate}, in a later month`);
 
   // ── Returns ────────────────────────────────────────────────────────────────

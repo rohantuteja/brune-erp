@@ -129,3 +129,23 @@ test('documents issued (Table 13): first and last number of each series, how man
   assert.ok(s.some(x => x.nature === 'Credit notes: Unicommerce' && x.from === 'ISR0001'));
   assert.ok(s.some(x => x.nature === 'Credit notes: issued by the ERP' && x.from === 'ERP/CN/2627/0001'));
 });
+
+test('a month Nykaa sold in gets its own Table 14 sheet and summary line; its GSTIN is said to be unknown, never guessed', async () => {
+  const nyOrders = [...orders, { order_name: 'VAACS2709100003', channel: 'nykaa', state: 'Uttar Pradesh', state_code: '09', rate: '0.18', sale_date: '2026-10-20', notes: [] }];
+  const nyEntries = [...entries,
+    e('VAACS2709100003', '2026-10-20', 'sale', 'GST SALES', 0, 2245.76, { doc: 'VAACS2709100003', part: 'goods', qty: 1 }),
+    e('VAACS2709100003', '2026-10-20', 'sale', 'CGST Output UP', 0, 202.12, { doc: 'VAACS2709100003' }),
+    e('VAACS2709100003', '2026-10-20', 'sale', 'SGST Output UP', 0, 202.12, { doc: 'VAACS2709100003' })];
+  const rep = buildGstReport({ month: '2026-10', entries: nyEntries, orders: nyOrders, waiting: [] });
+  const sheets = buildGstSheets(rep);
+  assert.deepEqual(sheets.map(s => s.name).slice(4, 7), ['Myntra (Table 14)', 'Nykaa Fashion (Table 14)', 'Shopify by state']);
+  const out = await xlsxSheets(buildXlsx(sheets));
+  const sum = out.get('Summary');
+  assert.equal(Number(sum.find(r => r[0] === 'Nykaa Fashion')[4]), 2245.76);
+  assert.equal(Number(sum.find(r => r[0] === 'Total')[4]), 4016.24);                    // Shopify 570.48 + Myntra 1,200 + Nykaa 2,245.76
+  const t14 = sum.filter(r => String(r[0]).startsWith('Table 14(a)'));
+  assert.equal(t14.length, 2);
+  assert.match(t14[1][0], /GSTIN not known yet/); assert.equal(Number(t14[1][2]), 2245.76);
+  assert.match(out.get('Nykaa Fashion (Table 14)')[0][0], /Nykaa Fashion, October 2026: the summary for GSTR-1 Table 14\(a\).*GSTIN not known yet/);
+  assert.match(sum.find(r => String(r[0]).startsWith('Table 7'))[1], /Shopify \+ Myntra \+ Nykaa Fashion/);
+});

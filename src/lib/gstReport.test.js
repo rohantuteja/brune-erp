@@ -179,3 +179,39 @@ test('"all" merges Shopify and Myntra by state and rate (GSTR-1 Table 7); Myntra
   assert.equal(stateTable(rep, 'shopify').total.net.taxable, 1000);
   assert.equal(all.total.net.taxable, my.total.net.taxable + stateTable(rep, 'shopify').total.net.taxable);
 });
+
+// ── Nykaa Fashion (December 2026): a marketplace like Myntra ──
+// VAACS2709100000 (Haryana, 18%) and VAACS2709100003 (Uttar Pradesh, 18%: CGST + SGST), as the ledger books them.
+const nykaaOrders = [order('VAACS2709100000', 'nykaa', 'Haryana', '06', '0.18', { sale_date: '2026-11-30' }), order('VAACS2709100003', 'nykaa', 'Uttar Pradesh', '09', '0.18', { sale_date: '2026-12-01' }),
+  order('INS9', 'shopify', 'Haryana', '06', '0.05', { sale_date: '2026-12-02' })];
+const nykaaEntries = [
+  e('VAACS2709100000', '2026-11-30', 'sale', 'GST SALES', 0, 2287.29, { doc: 'VAACS2709100000', part: 'goods', qty: 1 }),
+  e('VAACS2709100000', '2026-11-30', 'sale', 'IGST OUTPUT UP', 0, 411.71, { doc: 'VAACS2709100000' }),
+  e('VAACS2709100003', '2026-12-01', 'sale', 'GST SALES', 0, 2245.76, { doc: 'VAACS2709100003', part: 'goods', qty: 1 }),
+  e('VAACS2709100003', '2026-12-01', 'sale', 'CGST Output UP', 0, 202.12, { doc: 'VAACS2709100003' }),
+  e('VAACS2709100003', '2026-12-01', 'sale', 'SGST Output UP', 0, 202.12, { doc: 'VAACS2709100003' }),
+  e('INS9', '2026-12-02', 'sale', 'GST SALES', 0, 1000, { doc: 'INS0009', part: 'goods', qty: 1 }),
+  e('INS9', '2026-12-02', 'sale', 'IGST OUTPUT UP', 0, 50, { doc: 'INS0009' }),
+];
+
+test('Nykaa\'s sales are counted in their order month, in Table 7 with Shopify\'s and on their own for Table 14(a)', () => {
+  const nov = buildGstReport({ month: '2026-11', entries: nykaaEntries, orders: nykaaOrders });
+  assert.equal(nov.totals.nykaa.sales.taxable, 2287.29);
+  assert.equal(nov.totals.all.sales.taxable, 2287.29);
+  const dec = buildGstReport({ month: '2026-12', entries: nykaaEntries, orders: nykaaOrders });
+  assert.equal(dec.totals.nykaa.net.taxable, 2245.76);
+  assert.equal(dec.totals.shopify.net.taxable, 1000);
+  assert.equal(stateTable(dec, 'all').total.net.taxable, 3245.76);                       // Table 7: both channels
+  const ny = stateTable(dec, 'nykaa');                                                     // Table 14(a): Nykaa only
+  assert.deepEqual(ny.rows.map(r => [r.state, r.ratePct]), [['Uttar Pradesh', 18]]);
+  assert.equal(ny.total.gstr1.cgst, 202.12); assert.equal(ny.total.gstr1.sgst, 202.12);
+});
+
+test('a marketplace whose tax collector GSTIN is not known is a check to act on, only in a month it sold', () => {
+  const dec = buildGstReport({ month: '2026-12', entries: nykaaEntries, orders: nykaaOrders });
+  const c = dec.checks.find(x => x.id === 'eco_nykaa');
+  assert.equal(c.level, 'warn');
+  assert.match(c.text, /Nykaa Fashion's sales this month \(net taxable value 2245\.76\).*Table 14\(a\).*GSTR-2A, TCS credits/);
+  assert.equal(buildGstReport({ month: '2026-10', entries, orders }).checks.find(x => x.id === 'eco_nykaa'), undefined);
+  assert.equal(dec.checks.find(x => x.id === 'eco_myntra'), undefined);                  // Myntra's is known
+});

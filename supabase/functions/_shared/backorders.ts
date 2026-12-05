@@ -22,6 +22,7 @@
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { adjustStock, stockSnapshot, ucErrorText, ucPost } from './unicommerce.ts';
 import { SHIPPED } from './uc-returns.ts';
+import { MARKETPLACES } from './marketplaces.ts';
 
 const WAITING = 'UNFULFILLABLE';
 // How far back the job looks for newly imported orders. A waiting item only
@@ -44,18 +45,30 @@ async function orderItems(admin: SupabaseClient, code: string): Promise<UcOrderI
   };
 }
 
+// Unicommerce's order search fails ("[Vault] Internal Server Error") whenever a Nykaa order is in its results (marketplaces.ts: the
+// customer's details are stored encrypted), so while a new Nykaa order is still CREATED / PROCESSING the search over every channel
+// fails. It is then done again channel by channel over the channels it can search: Unicommerce's own (SHOPIFY, CUSTOM,
+// KITTING_INTERNAL, each checked on 5 Dec 2026) and the marketplaces listed by their order search (Myntra). A Nykaa order waiting for
+// stock is not seen that way: Nykaa only sends orders for stock Unicommerce has pushed to it.
+export const SEARCH_CHANNELS = ['SHOPIFY', 'CUSTOM', 'KITTING_INTERNAL', ...MARKETPLACES.filter(m => m.listBy === 'orders').map(m => m.ucChannel)];
+
 // Codes of orders created in the last `days` days that aren't finished.
 async function openRecentOrders(admin: SupabaseClient, days: number): Promise<string[]> {
   const now = new Date();
   const codes: string[] = [];
+  const search = (status: string, channel?: string) => ucPost(admin, '/services/rest/v1/oms/saleOrder/search', {
+    ...(channel ? { channel } : {}), status, dateType: 'CREATED',
+    fromDate: new Date(now.getTime() - days * 86_400_000).toISOString(), toDate: now.toISOString(),
+    searchOptions: { displayLength: 500, displayStart: 0 },
+  });
   for (const status of ['CREATED', 'PROCESSING']) {
-    const data = await ucPost(admin, '/services/rest/v1/oms/saleOrder/search', {
-      status, dateType: 'CREATED',
-      fromDate: new Date(now.getTime() - days * 86_400_000).toISOString(), toDate: now.toISOString(),
-      searchOptions: { displayLength: 500, displayStart: 0 },
-    });
-    if (!data?.successful) throw new Error(`Unicommerce order search failed: ${ucErrorText(data)}`);
-    codes.push(...(data.elements ?? []).map((e: any) => String(e.code)));
+    const data = await search(status);
+    if (data?.successful) { codes.push(...(data.elements ?? []).map((e: any) => String(e.code))); continue; }
+    for (const channel of SEARCH_CHANNELS) {
+      const one = await search(status, channel);
+      if (!one?.successful) throw new Error(`Unicommerce order search failed (${channel}): ${ucErrorText(one)}; across every channel: ${ucErrorText(data)}`);
+      codes.push(...(one.elements ?? []).map((e: any) => String(e.code)));
+    }
   }
   return [...new Set(codes)];
 }

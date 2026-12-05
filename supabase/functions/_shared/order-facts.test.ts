@@ -3,7 +3,7 @@
 // for orders 37807, 37707, 37613 and 37605 (Oct 2026), run through the ledger.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFacts, buildMyntraFacts, istDate, returnedAfterSale, returnInvoiceRequest, type RawInputs, type MyntraInputs } from './order-facts.ts';
+import { buildFacts, buildMarketplaceFacts, istDate, returnedAfterSale, returnInvoiceRequest, type RawInputs, type MarketplaceInputs } from './order-facts.ts';
 import { buildOrderLedger, CUSTOMER, MYNTRA } from './ledger.ts';
 
 const CUTOFF = '2026-10-01';
@@ -593,7 +593,7 @@ const myntraOrder = (over: Record<string, any> = {}, price = 1326, code = 'bb5a1
   shippingPackages: [{ code: 'BRUN00030', status: 'DISPATCHED', invoiceDisplayCode: 'I0927RE000000030' }],
   returns: [], ...over,
 });
-const myntra = (order: any, invoice: any, extra: Partial<MyntraInputs['uc']> = {}): MyntraInputs =>
+const myntra = (order: any, invoice: any, extra: Partial<MarketplaceInputs['uc']> = {}): MarketplaceInputs =>
   ({ today: '2026-10-13', bookFrom: CUTOFF, uc: { order, saleInvoice: invoice, returnInvoices: {}, ...extra } });
 const myntraInvoice = (code: string, created: string, total: number, igst = true) => ({
   ...ucInvoice(code, ist(created), total, igst ? Math.round(total / 21 * 100) / 100 : 0, 0),
@@ -601,7 +601,7 @@ const myntraInvoice = (code: string, created: string, total: number, igst = true
 });
 
 test('Myntra: an invoiced order is booked on Myntra\'s order day, named by its invoice number, owed by Myntra', () => {
-  const b = buildMyntraFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
+  const b = buildMarketplaceFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
   assert.equal(b.facts.order, 'I0927RE000000030'); assert.equal(b.facts.channel, 'myntra'); assert.equal(b.facts.channelRef, 'bb5a16bf-aaaa-4bbb-8ccc-000000000001');
   assert.equal(b.facts.saleDate, '2026-10-06'); assert.equal(b.facts.saleDoc, 'I0927RE000000030'); assert.equal(b.facts.goods, 1326); assert.equal(b.facts.codFee, 0);
   const l = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-10-13' });
@@ -615,24 +615,24 @@ test('Myntra: an invoiced order is booked on Myntra\'s order day, named by its i
 });
 
 test('Myntra: an order placed in September is booked on 1 October (the September books had no Myntra sales)', () => {
-  const b = buildMyntraFacts(myntra(myntraOrder({ displayOrderDateTime: ist('2026-09-30T20:01:47') }), myntraInvoice('I0927RE000000006', '2026-10-01T08:42:06', 1326)));
+  const b = buildMarketplaceFacts(myntra(myntraOrder({ displayOrderDateTime: ist('2026-09-30T20:01:47') }), myntraInvoice('I0927RE000000006', '2026-10-01T08:42:06', 1326)));
   assert.equal(b.facts.saleDate, '2026-10-01'); assert.equal(b.facts.invoiceDate, '2026-10-01');
   assert.ok(b.notes.some(n => /placed on 2026-09-30, before the books started: booked on 2026-10-01/.test(n)));
   const l = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-10-13' });
   assert.equal(l.opening, 0); assert.ok(l.exportable.some(e => e.voucher === 'sale'), 'the sale is October\'s');
   // an order invoiced in the same September month it was placed is booked on 1 Oct too
-  const c = buildMyntraFacts(myntra(myntraOrder({ displayOrderDateTime: ist('2026-09-27T13:58:25') }), myntraInvoice('I0927RE000000003', '2026-09-28T09:31:09', 1226)));
+  const c = buildMarketplaceFacts(myntra(myntraOrder({ displayOrderDateTime: ist('2026-09-27T13:58:25') }), myntraInvoice('I0927RE000000003', '2026-09-28T09:31:09', 1226)));
   assert.equal(c.facts.saleDate, '2026-10-01');
 });
 
 test('Myntra: ordered late on 31 Oct and invoiced in November is October\'s sale (the order date rule), with a note', () => {
-  const b = buildMyntraFacts({ ...myntra(myntraOrder({ displayOrderDateTime: ist('2026-10-31T23:40:00') }), myntraInvoice('I0927RE000000200', '2026-11-01T09:00:00', 1326)), bookFrom: CUTOFF });
+  const b = buildMarketplaceFacts({ ...myntra(myntraOrder({ displayOrderDateTime: ist('2026-10-31T23:40:00') }), myntraInvoice('I0927RE000000200', '2026-11-01T09:00:00', 1326)), bookFrom: CUTOFF });
   assert.equal(b.facts.saleDate, '2026-10-31'); assert.equal(b.facts.invoiceDate, '2026-11-01');
   assert.ok(b.notes.some(n => /order date 2026-10-31.*in a later month/.test(n)));
 });
 
 test('Myntra: a cancelled invoiced order is not a sale', () => {
-  const cancelled = buildMyntraFacts(myntra(myntraOrder({ status: 'CANCELLED' }), myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326)));
+  const cancelled = buildMarketplaceFacts(myntra(myntraOrder({ status: 'CANCELLED' }), myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326)));
   assert.equal(cancelled.skip, 'cancelled');
 });
 
@@ -647,7 +647,7 @@ test('Myntra: an order Unicommerce cancelled AFTER a customer return was receive
   });
   assert.equal(returnedAfterSale(returned), true);
   const ret = { ...myntraInvoice('ISR0057', '2026-11-17T16:48:00', 1326), displayCode: 'ISR0057' };
-  const b = buildMyntraFacts({ ...myntra(returned, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RP0003: ret } }), today: '2026-11-17' });
+  const b = buildMarketplaceFacts({ ...myntra(returned, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RP0003: ret } }), today: '2026-11-17' });
   assert.equal(b.skip, undefined); assert.equal(b.ignore, undefined);
   assert.equal(b.facts.order, 'I0927RE000000030'); assert.equal(b.facts.saleDate, '2026-10-06'); assert.equal(b.facts.goods, 1326);
   assert.equal(b.facts.returns![0].pending, false); assert.equal(b.facts.returns![0].date, '2026-11-17'); assert.equal(b.facts.returns![0].kind, 'customer');
@@ -667,7 +667,7 @@ test('a return\'s invoice is asked for by its reverse pickup for a customer retu
 test('Myntra: a cancelled order is still "never a sale" unless a return with a return invoice proves it was sold and sent back', () => {
   const noInvoice = myntraOrder({ status: 'CANCELLED', returns: [{ code: 'RP1', type: 'Customer Returned', statusCode: 'COURIER_ALLOCATED', returnInvoiceDisplayCode: null, returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
   assert.equal(returnedAfterSale(noInvoice), false);
-  assert.equal(buildMyntraFacts(myntra(noInvoice, myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326))).skip, 'cancelled');
+  assert.equal(buildMarketplaceFacts(myntra(noInvoice, myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326))).skip, 'cancelled');
   const cancelledReturn = myntraOrder({ status: 'CANCELLED', returns: [{ code: 'RP2', type: 'Customer Returned', statusCode: 'CANCELLED', returnInvoiceDisplayCode: 'ISR0001', returnItems: [] }] });
   assert.equal(returnedAfterSale(cancelledReturn), false);
   assert.equal(returnedAfterSale(myntraOrder({ status: 'COMPLETE' })), false);
@@ -675,7 +675,7 @@ test('Myntra: a cancelled order is still "never a sale" unless a return with a r
 
 test('Myntra: an order not invoiced yet WAITS under its Unicommerce order code, with no entries; cancelled before the invoice it is dropped', () => {
   const pending = myntraOrder({ status: 'PROCESSING', shippingPackages: [{ code: 'P', status: 'CREATED' }] });
-  const b = buildMyntraFacts(myntra(pending, undefined));
+  const b = buildMarketplaceFacts(myntra(pending, undefined));
   assert.equal(b.ignore, undefined); assert.equal(b.skip, undefined);
   assert.equal(b.facts.order, 'bb5a16bf-aaaa-4bbb-8ccc-000000000001');         // no invoice number yet
   assert.equal(b.facts.channel, 'myntra'); assert.equal(b.facts.channelRef, 'bb5a16bf-aaaa-4bbb-8ccc-000000000001');
@@ -686,18 +686,18 @@ test('Myntra: an order not invoiced yet WAITS under its Unicommerce order code, 
   assert.deepEqual(l.exceptions, []);
   const late = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-10-13', requireState: true });
   assert.equal(late.exceptions[0].type, 'invoice_overdue'); assert.match(late.exceptions[0].reason, /ordered 7 days ago/);
-  const gone = buildMyntraFacts(myntra(myntraOrder({ status: 'CANCELLED', shippingPackages: [] }), undefined));
+  const gone = buildMarketplaceFacts(myntra(myntraOrder({ status: 'CANCELLED', shippingPackages: [] }), undefined));
   assert.equal(gone.ignore, 'cancelled before it was invoiced'); assert.equal(gone.facts.waiting, undefined);
 });
 
 test('Myntra: once invoiced it is a normal sale under the invoice number, and no longer waiting', () => {
-  const b = buildMyntraFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
+  const b = buildMarketplaceFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
   assert.equal(b.facts.waiting, undefined); assert.equal(b.facts.order, 'I0927RE000000030');
 });
 
 test('Myntra: a customer return still on its way is "waiting for the parcel"; the sale stays open', () => {
   const o = myntraOrder({ returns: [{ code: 'RET1', type: 'Customer Returned', statusCode: 'COURIER_ALLOCATED', returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
-  const b = buildMyntraFacts(myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
+  const b = buildMarketplaceFacts(myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
   assert.equal(b.facts.returns![0].kind, 'customer'); assert.equal(b.facts.returns![0].pending, true); assert.equal(b.facts.returns![0].goodsReturned, 1326);
   const l = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-10-13' });
   assert.equal(l.status, 'open'); assert.equal(l.exceptions[0].type, 'awaiting_return');
@@ -706,7 +706,7 @@ test('Myntra: a customer return still on its way is "waiting for the parcel"; th
 test('Myntra: once Unicommerce receives the parcel its return invoice is the credit note, dated by it, and the order nets to zero', () => {
   const o = myntraOrder({ returns: [{ code: 'RET1', type: 'Customer Returned', statusCode: 'RETURNED', returnInvoiceDisplayCode: 'ISR0010', returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
   const ret = { ...myntraInvoice('ISR0010', '2026-10-14T10:30:00', 1326), displayCode: 'ISR0010' };
-  const b = buildMyntraFacts({ ...myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RET1: ret } }), today: '2026-10-15' });
+  const b = buildMarketplaceFacts({ ...myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RET1: ret } }), today: '2026-10-15' });
   const r = b.facts.returns![0];
   assert.equal(r.pending, false); assert.equal(r.date, '2026-10-14'); assert.equal(r.uc?.doc, 'ISR0010');
   const l = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-10-15' });
@@ -717,10 +717,10 @@ test('Myntra: once Unicommerce receives the parcel its return invoice is the cre
 
 test('Myntra: an RTO (courier returned) on its way is waiting for the parcel; a return invoice that does not match is not trusted', () => {
   const rto = myntraOrder({ returns: [{ code: 'RET2', type: 'Courier Returned', statusCode: 'RETURN_EXPECTED', returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
-  const a = buildMyntraFacts(myntra(rto, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
+  const a = buildMarketplaceFacts(myntra(rto, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
   assert.equal(a.facts.returns![0].kind, 'rto'); assert.equal(a.facts.returns![0].pending, true);
   const odd = myntraOrder({ returns: [{ code: 'RET3', type: 'Customer Returned', statusCode: 'RETURNED', returnInvoiceDisplayCode: 'ISR0011', returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
-  const b = buildMyntraFacts(myntra(odd, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RET3: { ...myntraInvoice('ISR0099', '2026-10-14T10:30:00', 1326), displayCode: 'ISR0099' } } }));
+  const b = buildMarketplaceFacts(myntra(odd, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326), { returnInvoices: { RET3: { ...myntraInvoice('ISR0099', '2026-10-14T10:30:00', 1326), displayCode: 'ISR0099' } } }));
   assert.equal(b.facts.returns![0].pending, true); assert.ok(b.notes.some(n => /return invoice ISR0011 could not be read/.test(n)));
 });
 
@@ -729,9 +729,9 @@ test('Myntra: a two-item order with one item returned credits only that item; in
     saleOrderItems: [{ code: 'A1', sellingPrice: 1326 }, { code: 'A2', sellingPrice: 1426.01 }],
     returns: [{ code: 'RET4', type: 'Customer Returned', statusCode: 'COURIER_ALLOCATED', returnItems: [{ saleOrderItemCode: 'A2' }] }],
   });
-  const b = buildMyntraFacts(myntra(two, myntraInvoice('I0927RE000000006', '2026-10-06T14:15:10', 2752.01)));
+  const b = buildMarketplaceFacts(myntra(two, myntraInvoice('I0927RE000000006', '2026-10-06T14:15:10', 2752.01)));
   assert.equal(b.facts.goods, 2752.01); assert.equal(b.facts.returns![0].goodsReturned, 1426.01);
-  const intra = buildMyntraFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000018', '2026-10-06T14:15:10', 1326, false)));
+  const intra = buildMarketplaceFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000018', '2026-10-06T14:15:10', 1326, false)));
   assert.equal(intra.facts.igst, false);
   const l = buildOrderLedger(intra.facts, { cutoff: CUTOFF, today: '2026-10-13' });
   assert.ok(l.entries.some(e => e.account === 'CGST Output UP') && l.entries.some(e => e.account === 'SGST Output UP') && !l.entries.some(e => e.account === 'IGST OUTPUT UP'));
@@ -770,7 +770,7 @@ test('an RTO sends all the pieces back', () => {
 
 test('a Myntra order carries its pieces on the sale and on the return', () => {
   const o = myntraOrder({ returns: [{ code: 'RET9', type: 'Customer Returned', statusCode: 'COURIER_ALLOCATED', returnItems: [{ saleOrderItemCode: '11439403112' }] }] });
-  const b = buildMyntraFacts(myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
+  const b = buildMarketplaceFacts(myntra(o, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)));
   assert.equal(b.facts.qty, 1); assert.equal(b.facts.returns![0].qty, 1);
 });
 
@@ -844,10 +844,48 @@ test('state: none found → no state on the facts, a note, and with requireState
 
 test('state: a Myntra order\'s state is its one Unicommerce address, and the invoice\'s kind of GST is checked against it', () => {
   const order = myntraOrder({ addresses: [{ id: 1, state: 'MH', stateName: 'Maharashtra' }], billingAddress: { id: 2 } });
-  const b = buildMyntraFacts({ ...myntra(order, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)), sellerState: 'UP' });
+  const b = buildMarketplaceFacts({ ...myntra(order, myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326)), sellerState: 'UP' });
   assert.deepEqual(b.facts.state, { code: '27', name: 'Maharashtra', source: 'unicommerce' });
   assert.ok(!b.notes.some(n => /charged/.test(n)));
-  const wrong = buildMyntraFacts({ ...myntra(myntraOrder({ addresses: [{ id: 1, state: 'UP', stateName: 'Uttar Pradesh' }] }), myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326)), sellerState: 'UP' });
+  const wrong = buildMarketplaceFacts({ ...myntra(myntraOrder({ addresses: [{ id: 1, state: 'UP', stateName: 'Uttar Pradesh' }] }), myntraInvoice('I0927RE000000031', '2026-10-06T14:15:10', 1326)), sellerState: 'UP' });
   assert.ok(wrong.notes.some(n => /charged IGST but the goods go to Uttar Pradesh/.test(n)));
-  assert.equal(buildMyntraFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000032', '2026-10-06T14:15:10', 1326))).facts.state, undefined);
+  assert.equal(buildMarketplaceFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000032', '2026-10-06T14:15:10', 1326))).facts.state, undefined);
+});
+
+// ── Nykaa Fashion: a marketplace like Myntra, with its own receivable ─────────────────────────────
+// NYK-48309667-2295677-2-1 as Unicommerce gave it on 5 Dec 2026: channel NYKAA_FASHION, two copies of the shipping address (Karnataka,
+// the customer's name and street encrypted by Unicommerce), one piece at ₹1,161, package BRUN01464.
+const nykaaOrder = (over: Record<string, any> = {}) => ({
+  code: 'NYK-48309667-2295677-2-1', channel: 'NYKAA_FASHION', status: 'COMPLETE', cod: false,
+  displayOrderDateTime: ist('2026-12-03T21:10:00'), created: ist('2026-12-03T21:10:32'),
+  addresses: [{ id: '12237724', state: 'KA', stateName: 'Karnataka', name: 'cipher:brune_NYKAA_FASHION_uniware:x' }, { id: '12237723', state: 'KA', stateName: 'Karnataka', name: 'cipher:brune_NYKAA_FASHION_uniware:x' }],
+  billingAddress: { id: '12237723' },
+  saleOrderItems: [{ code: 'NYK-48309667-2295677-2-1~1-1', sellingPrice: 1161, itemSku: 'MONA-WHITE-DRESS-58-S', statusCode: 'DISPATCHED' }],
+  shippingPackages: [{ code: 'BRUN01464', status: 'DISPATCHED', invoiceDisplayCode: '101098942709100009' }],
+  returns: [], ...over,
+});
+
+test('Nykaa: an invoiced order is booked on its order day against the Nykaa receivable, never the customer or Myntra account', () => {
+  const b = buildMarketplaceFacts({ ...myntra(nykaaOrder(), myntraInvoice('101098942709100009', '2026-12-04T07:22:00', 1161)), today: '2026-12-05' });
+  assert.equal(b.facts.channel, 'nykaa'); assert.equal(b.facts.order, '101098942709100009'); assert.equal(b.facts.channelRef, 'NYK-48309667-2295677-2-1');
+  assert.equal(b.facts.saleDate, '2026-12-03'); assert.equal(b.facts.state?.code, '29'); assert.equal(b.facts.goods, 1161);
+  const l = buildOrderLedger(b.facts, { cutoff: CUTOFF, today: '2026-12-05', requireState: true });
+  const sale = l.entries.filter(e => e.voucher === 'sale');
+  assert.equal(sale.find(e => e.account === 'Nykaa receivable (order control)')?.debit, 1161);
+  assert.ok(!l.entries.some(e => e.account === CUSTOMER || e.account === MYNTRA));
+  assert.equal(l.status, 'open'); assert.equal(l.exceptions[0].type, 'awaiting_settlement');
+  assert.equal(l.exceptions[0].reason, 'Nykaa Fashion collected 1161.00 for this sale and has not paid us yet (monthly, net of its charges, TCS and TDS)');
+});
+
+test('Nykaa: the channel is read from the order itself; not invoiced yet = waiting under its Unicommerce code', () => {
+  const pending = nykaaOrder({ shippingPackages: [{ code: 'BRUN01462', status: 'CREATED' }] });
+  const b = buildMarketplaceFacts({ ...myntra(pending, undefined), today: '2026-12-05' });
+  assert.equal(b.facts.channel, 'nykaa'); assert.equal(b.facts.order, 'NYK-48309667-2295677-2-1'); assert.equal(b.facts.waiting?.amount, 1161);
+  const cancelled = buildMarketplaceFacts({ ...myntra(nykaaOrder({ status: 'CANCELLED', shippingPackages: [] }), undefined), today: '2026-12-05' });
+  assert.equal(cancelled.ignore, 'cancelled before it was invoiced');
+});
+
+test('Myntra\'s awaiting-payment reason reads exactly as before', () => {
+  const l = buildOrderLedger(buildMarketplaceFacts(myntra(myntraOrder(), myntraInvoice('I0927RE000000030', '2026-10-06T14:15:10', 1326))).facts, { cutoff: CUTOFF, today: '2026-10-13' });
+  assert.equal(l.exceptions[0].reason, 'Myntra collected 1326.00 for this sale and has not paid us yet (about 15 days after delivery, net of its fees, TCS and TDS)');
 });

@@ -20,13 +20,15 @@
 // IST, YYYY-MM-DD. `cutoff` (accounting_start_date) splits the entries: those
 // before it belong to months already closed in Tally and are never exported.
 
+import { marketplaceById, type MarketplaceId } from './marketplaces.ts';
+
 // Account names are the owner's Tally ledger names, exactly as spelled there (two spaces in "IGST Input  UP" are real).
 // Several accounts share one Tally ledger (product sales, the COD charge and the return fee all post to GST SALES), so
 // an entry also says which `part` of the sale it is and, for goods, how many pieces.
 export const CUSTOMER = 'Customer (order control)';
-// Myntra is a marketplace: the invoice is to the end customer (B2C, the customer's state is the place of supply), but Myntra
-// collects the payment and pays us later, net of its own fees, TCS and TDS. So the order's control account is a clearing
-// account for what Myntra still owes us, like a payment gateway.
+// Myntra (and every marketplace, marketplaces.ts) is a marketplace: the invoice is to the end customer (B2C, the customer's state is the
+// place of supply), but the marketplace collects the payment and pays us later, net of its own fees, TCS and TDS. So the order's
+// control account is a clearing account for what the marketplace still owes us, like a payment gateway: its own receivable.
 export const MYNTRA = 'Myntra receivable (order control)';
 export const SALES = 'GST SALES';
 export const SALES_RETURN = 'GST SALES RETURN';
@@ -97,9 +99,9 @@ export function settlementLines(s: MyntraSettlement): Array<[string, number, num
 }
 
 export type Facts = {
-  order: string;                 // Shopify order number; for a Myntra order, its Unicommerce invoice number
-  channel?: 'shopify' | 'myntra'; // where the order came from (default shopify)
-  channelRef?: string;            // Myntra: the Unicommerce order code
+  order: string;                 // Shopify order number; for a marketplace order (Myntra, Nykaa), its Unicommerce invoice number
+  channel?: 'shopify' | MarketplaceId; // where the order came from (default shopify)
+  channelRef?: string;            // a marketplace order: its Unicommerce order code
   state?: PlaceOfSupply;          // absent = the state could not be found (the order cannot be exported)
   // Cancelled before dispatch, so never a sale (no sale is booked), but the customer had paid through a gateway, or paid with
   // store credit that did not all come back. Booking that money is not automatic: it is always an exception.
@@ -196,7 +198,8 @@ function waitingLedger(f: Facts, today: string | undefined, alertDays: number): 
 // requireState: an order with no state is an exception (the Tally file puts the state on every voucher, so it cannot be exported).
 export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: string; gatewayCoverage?: { from: string; to: string }; requireState?: boolean; invoiceAlertDays?: number }): OrderLedger {
   if (f.waiting) return waitingLedger(f, opts.today, opts.invoiceAlertDays ?? 3);
-  const ctrl = f.channel === 'myntra' ? MYNTRA : CUSTOMER;      // the account that must net to zero
+  const market = marketplaceById(f.channel);
+  const ctrl = market?.receivable ?? CUSTOMER;                     // the account that must net to zero
   const entries: Entry[] = [];
   const balancing: Balancing[] = [];
   const exceptions: Exception[] = [];
@@ -384,9 +387,10 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
     } else if (net > 0 && f.channel === 'myntra' && myntraTookBack) {
       // Myntra paid for the sale and took the money back for a return; the credit note comes when the parcel is back.
       exceptions.push({ type: 'awaiting_return', amount: net, reason: `Myntra took this money back for a return; the credit note is issued once the returned parcel is back` });
-    } else if (net > 0 && f.channel === 'myntra') {
-      // Myntra pays about 15 days after delivery, net of its fees, TCS and TDS: until that settlement is matched the sale is owed.
-      exceptions.push({ type: 'awaiting_settlement', amount: net, reason: `Myntra collected ${net.toFixed(2)} for this sale and has not paid us yet (about 15 days after delivery, net of its fees, TCS and TDS)` });
+    } else if (net > 0 && market) {
+      // A marketplace pays later (Myntra about 15 days after delivery, Nykaa monthly), net of its fees, TCS and
+      // TDS: until that settlement is matched the sale is owed.
+      exceptions.push({ type: 'awaiting_settlement', amount: net, reason: `${market.label} collected ${net.toFixed(2)} for this sale and has not paid us yet${market.pays ? ` (${market.pays})` : ''}` });
     } else if (net > 0 && f.codFee > 0 && !(f.returns ?? []).length && !f.delivered) {
       const days = opts.today ? Math.max(0, Math.round((Date.parse(opts.today) - Date.parse(f.invoiceDate ?? f.saleDate)) / 86_400_000)) : 0;   // counted from the invoice (dispatch), not the order
       exceptions.push({ type: 'in_transit', amount: net, reason: `COD parcel not delivered yet, invoiced ${days} day${days === 1 ? '' : 's'} ago${days > 15 ? ' (long overdue: check with the courier)' : ''}` });

@@ -12,12 +12,12 @@ export const TALLY = {
   gstin: '09AALCR1014K1ZB', state: 'Uttar Pradesh', registration: 'Uttar Pradesh Registration',
   // The owner (18 Nov 2026): SALES UP, Purchase UP and GST EXPENSES are voucher NAMES in his Tally, not types; the types are the standard ones.
   types: { sales: 'Sales', credit_note: 'Credit Note', receipt: 'Receipt', journal: 'Journal', payment: 'Payment', purchase: 'Purchase', expense: 'Purchase', stock_journal: 'Stock Journal' },
-  customer: 'Customer (order control)', myntra: 'Myntra receivable (order control)', bank: 'ICICI Bank',
+  customer: 'Customer (order control)', myntra: 'Myntra receivable (order control)', nykaa: 'Nykaa receivable (order control)', bank: 'ICICI Bank',
   // The one stock item every sale and return of the ready garments is booked on (owner, 18 Nov 2026: one item for all styles); HSN as on the accountant's own sales vouchers.
   item: 'BRUNE LADIES DRESSES', hsn: '6204', unit: 'Pcs',
 };
 // Receivable / payable ledgers that Tally tracks bill by bill, and what names their bills.
-const BY_SALE_DOC = new Set([TALLY.customer, TALLY.myntra]);           // the bill is the sale invoice
+const BY_SALE_DOC = new Set([TALLY.customer, TALLY.myntra, TALLY.nykaa]);   // the bill is the sale invoice (a marketplace's receivable too)
 const BY_ORDER = new Set(['Easebuzz Private Limited', 'COD receivable (Velocity)']);   // the bill is the order
 
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -80,7 +80,7 @@ export function tallyVoucher(v, orders) {
     }
     entries.set(l.account, e);
   }
-  const party = [...entries.keys()].find(a => a === TALLY.customer || a === TALLY.myntra);
+  const party = [...entries.keys()].find(a => BY_SALE_DOC.has(a));
   const needsState = v.type === 'sales' || v.type === 'credit_note';
   const state = needsState ? tallyState(info(v.orders[0]).state) : '';
   if (needsState && !state) return { error: `no state on order ${v.orders[0]}` };
