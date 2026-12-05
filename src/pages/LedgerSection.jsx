@@ -6,13 +6,15 @@ import { useLedgerRefresh } from '../lib/useLedgerRefresh';
 import LedgerRefreshStatus from '../components/LedgerRefreshStatus';
 import { sortRows, inRange, clampPage, pageSizeOf } from '../lib/analyticsKit';
 import { DateRange, Pagination, Collapsible, SortTh, StatCard, FilterChips, Pills, EmptyState, downloadCsv, useUrlParams, wideScreen } from '../components/AnalyticsKit';
+import { MARKETPLACES, CHANNEL_LABEL, isMarketplace } from '../lib/marketplaces';
 import { RefreshCw, AlertCircle, ChevronDown, ChevronRight, Search, X, ExternalLink, Download, Info, FileText, SlidersHorizontal, Clock, RotateCcw } from 'lucide-react';
 
 // Analytics → Ledger. Shows the stored order ledger (ledger_orders / ledger_entries,
 // written by the accounting-ledger function): which orders net to zero, which are
 // still travelling, which need a person, and the documents the ERP has to issue.
-// Shopify and Myntra orders share the list (Myntra orders come from Unicommerce, are named by their invoice number and
-// are invoiced to the end customer; Myntra collects the payment and pays us later); the Channel filter separates them.
+// Shopify and marketplace orders (Myntra, Nykaa Fashion) share the list (marketplace orders come from Unicommerce, are named by their
+// invoice number and are invoiced to the end customer; the marketplace collects the payment and pays us later); the Channel filter
+// separates them.
 // Design and rules: docs/accounting-ledger.md.
 
 const SHOP_ADMIN = 'https://admin.shopify.com/store/supply-rethought/orders';
@@ -22,10 +24,11 @@ const URL_DEFAULTS = { lstatus: 'all', lchan: 'all', lq: '', lfrom: '', lto: '',
 const CHANNELS = [
   { id: 'all',     label: 'All channels' },
   { id: 'shopify', label: 'Shopify' },
-  { id: 'myntra',  label: 'Myntra' },
+  ...MARKETPLACES.map(m => ({ id: m.id, label: m.label })),
 ];
 const channelOf = (o) => o.channel || 'shopify';
-const SHOPIFY_ONLY = new Set(['in_transit', 'rto_on_the_way', 'with_courier', 'awaiting_payout']);       // COD, courier and gateway states a Myntra order never has
+const labelOf = (o) => CHANNEL_LABEL[channelOf(o)] || channelOf(o);
+const SHOPIFY_ONLY = new Set(['in_transit', 'rto_on_the_way', 'with_courier', 'awaiting_payout']);       // COD, courier and gateway states a marketplace order never has
 
 const STATUS_FILTERS = [
   { id: 'all',             label: 'All' },
@@ -34,7 +37,7 @@ const STATUS_FILTERS = [
   { id: 'in_transit',      label: 'COD in transit' },
   { id: 'rto_on_the_way',  label: 'RTO on the way' },
   { id: 'awaiting_return', label: 'Waiting for parcel' },
-  { id: 'awaiting_settlement', label: 'Awaiting Myntra payment' },
+  { id: 'awaiting_settlement', label: 'Awaiting marketplace payment' },
   { id: 'awaiting_payout', label: 'Awaiting GoKwik payout' },
   { id: 'with_courier',    label: 'COD with Velocity' },
   { id: 'needs_docs',      label: 'ERP issues a document' },
@@ -46,8 +49,8 @@ const EXCEPTION_LABEL = {
   in_transit: 'COD in transit',
   rto_on_the_way: 'RTO on the way',
   awaiting_return: 'Waiting for returned parcel',
-  awaiting_settlement: 'Awaiting Myntra payment',
-  awaiting_clawback: 'Myntra has not taken the money back yet',
+  awaiting_settlement: 'Awaiting marketplace payment',          // per order: "Awaiting Myntra payment", "Awaiting Nykaa Fashion payment" (stateLabel)
+  awaiting_clawback: 'Marketplace has not taken the money back yet',
   awaiting_payout: 'Awaiting GoKwik payout',
   payout_missing: 'Not in GoKwik report',
   payout_differs: 'GoKwik paid a different amount',
@@ -95,15 +98,21 @@ const ago = (iso) => {
 
 // What the list says about one order, in one place (the table, the phone card, the CSV and the filters all use it).
 const exceptionOf = (o) => (o.exceptions || [])[0];
-const stateLabel = (o) => { const ex = exceptionOf(o); return ex ? EXCEPTION_LABEL[ex.type] || ex.type : o.status === 'complete' ? 'Complete' : o.status === 'not_a_sale' ? 'Not a sale' : o.status === 'waiting_invoice' ? 'Waiting for invoice' : o.status; };
-const MODE_LABEL = { prepaid: 'paid in full', 'part paid': 'part paid', cod: 'cash on delivery', marketplace: 'Myntra collects' };
+const stateLabel = (o) => {
+  const ex = exceptionOf(o);
+  if (ex?.type === 'awaiting_settlement' && isMarketplace(channelOf(o))) return `Awaiting ${labelOf(o)} payment`;
+  if (ex?.type === 'awaiting_clawback' && isMarketplace(channelOf(o))) return `${labelOf(o)} has not taken the money back yet`;
+  return ex ? EXCEPTION_LABEL[ex.type] || ex.type : o.status === 'complete' ? 'Complete' : o.status === 'not_a_sale' ? 'Not a sale' : o.status === 'waiting_invoice' ? 'Waiting for invoice' : o.status;
+};
+const MODE_LABEL = { prepaid: 'paid in full', 'part paid': 'part paid', cod: 'cash on delivery', marketplace: 'the marketplace collects' };
+const modeLabel = (o, mode) => (mode === 'marketplace' && isMarketplace(channelOf(o)) ? `${labelOf(o)} collects` : MODE_LABEL[mode] || mode);
 const daysSince = (d) => (d ? Math.max(0, Math.round((Date.now() - Date.parse(`${d}T00:00:00`)) / 864e5)) : 0);
 // A Myntra order waiting for its invoice has no invoice number yet and is named by its long Unicommerce code: show the end of it.
 const nameOf = (o) => (channelOf(o) === 'myntra' && o.status === 'waiting_invoice' && o.order_name.length > 20 ? `…${o.order_name.slice(-8)}` : o.order_name);
 const waitingText = (o) => {
   const w = o.waiting || {};
   const days = daysSince(o.sale_date);
-  return `${inr(w.amount)} ordered${w.mode ? `, ${MODE_LABEL[w.mode] || w.mode}` : ''} · ${days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`} · no invoice yet, nothing is booked`;
+  return `${inr(w.amount)} ordered${w.mode ? `, ${modeLabel(o, w.mode)}` : ''} · ${days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`} · no invoice yet, nothing is booked`;
 };
 const docsOf = (o) => (o.balancing || []).filter(b => b.type !== 'return_fee_invoice');
 const detailOf = (o) => { const ex = exceptionOf(o); return ex ? ex.reason : o.status === 'not_a_sale' ? (o.notes || [])[0] || '' : o.status === 'waiting_invoice' ? waitingText(o) : ''; };
@@ -200,11 +209,11 @@ function DetailText({ o }) {
 }
 
 function ChannelTag({ o }) {
-  return channelOf(o) === 'myntra' ? <span className="text-[10px] px-1 py-px rounded border border-stone-300 bg-stone-100 text-stone-700">Myntra</span> : null;
+  return isMarketplace(channelOf(o)) ? <span className="text-[10px] px-1 py-px rounded border border-stone-300 bg-stone-100 text-stone-700">{labelOf(o)}</span> : null;
 }
 
 function OrderLink({ o }) {
-  if (channelOf(o) !== 'shopify' || o.order_id == null) return null;      // a Myntra order has no Shopify page
+  if (channelOf(o) !== 'shopify' || o.order_id == null) return null;      // a marketplace order has no Shopify page
   return (
     <a href={`${SHOP_ADMIN}/${o.order_id}`} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="text-stone-400 hover:text-stone-700" title="Open in Shopify" aria-label={`Open ${o.order_name} in Shopify`}>
       <ExternalLink className="w-3 h-3" />
@@ -306,9 +315,15 @@ export default function LedgerSection({ showToast }) {
 
   // The dates filter says WHICH orders the page is about: the cards, counts and lists all follow it.
   const dated = useMemo(() => orders.filter(o => o.status === 'not_a_sale' && !p.lfrom && !p.lto ? true : inRange(o.sale_date, p.lfrom, p.lto)), [orders, p.lfrom, p.lto]);
-  const hasMyntra = useMemo(() => orders.some(o => channelOf(o) === 'myntra'), [orders]);
-  const channelCounts = useMemo(() => ({ all: dated.length, shopify: dated.filter(o => channelOf(o) === 'shopify').length, myntra: dated.filter(o => channelOf(o) === 'myntra').length }), [dated]);
-  const channel = hasMyntra && CHANNELS.some(c => c.id === p.lchan) ? p.lchan : 'all';
+  // Marketplaces with orders stored (a channel pill appears once its first order is in the ledger).
+  const present = useMemo(() => new Set(orders.map(channelOf)), [orders]);
+  const hasMarket = MARKETPLACES.some(m => present.has(m.id));
+  const channelCounts = useMemo(() => Object.fromEntries([['all', dated.length], ...CHANNELS.filter(c => c.id !== 'all').map(c => [c.id, dated.filter(o => channelOf(o) === c.id).length])]), [dated]);
+  const channel = hasMarket && CHANNELS.some(c => c.id === p.lchan && (c.id === 'all' || c.id === 'shopify' || present.has(c.id))) ? p.lchan : 'all';
+  const inMarket = isMarketplace(channel);
+  const marketNames = inMarket ? [CHANNEL_LABEL[channel]] : MARKETPLACES.filter(m => present.has(m.id)).map(m => m.label);
+  const marketName = marketNames.join(' and ');
+  const settleLabel = marketNames.length === 1 ? `Awaiting ${marketName} payment` : 'Awaiting marketplace payment';
   const scoped = useMemo(() => channel === 'all' ? dated : dated.filter(o => channelOf(o) === channel), [dated, channel]);
 
   const stats = useMemo(() => {
@@ -419,8 +434,8 @@ export default function LedgerSection({ showToast }) {
           <Collapsible id="ledger-help" title="How this page works" icon={<Info className="w-4 h-4 text-stone-400" />}>
             <ul className="list-disc pl-5 space-y-1 text-xs text-stone-600">
               <li>Every order since the accounting start date, built from Shopify, Unicommerce, Return Prime and Velocity. A finished order nets to zero.</li>
-              <li><b>An order is a sale only once Unicommerce has issued its invoice.</b> Until then it is listed as <i>Waiting for invoice</i> (Shopify and Myntra alike): nothing is booked and nothing can be exported. When the invoice exists the sale is booked on the order date. An order waiting 3 days or more, or dispatched without an invoice, is flagged <i>Invoice overdue</i>; one cancelled first simply drops out.</li>
-              <li><b>Myntra</b> orders come from Unicommerce and are named by their invoice number. They are invoiced to the customer, but Myntra collects the payment and pays us later, so they stay <i>Awaiting Myntra payment</i> until its settlement is matched. Use the Channel filter to look at one channel.</li>
+              <li><b>An order is a sale only once Unicommerce has issued its invoice.</b> Until then it is listed as <i>Waiting for invoice</i> (Shopify and the marketplaces alike): nothing is booked and nothing can be exported. When the invoice exists the sale is booked on the order date. An order waiting 3 days or more, or dispatched without an invoice, is flagged <i>Invoice overdue</i>; one cancelled first simply drops out.</li>
+              <li><b>Myntra</b> and <b>Nykaa Fashion</b> orders come from Unicommerce and are named by their invoice number. They are invoiced to the customer, but the marketplace collects the payment and pays us later, so they stay <i>Awaiting Myntra payment</i> (or Nykaa) until its settlement is matched; Nykaa's payouts are not imported yet, so its orders stay open for now. Use the Channel filter to look at one channel.</li>
               <li><b>Prepaid orders</b> stay <i>Awaiting GoKwik payout</i> until GoKwik's settlement report (uploaded on the Bank &amp; card page) shows the payout. The payout entry books the bank receipt, GoKwik's fee and the GST on the fee.</li>
               <li><b>Open amount</b> is what is still owed on the order (money to collect, or a sale still to be reversed). <b>COD with Velocity</b> is cash the courier collected and has not yet paid into the bank.</li>
               <li>Where Unicommerce's documents fall short, the ERP issues the credit note or invoice itself (<i>ERP issues a document</i>), so Tally always receives balanced orders.</li>
@@ -438,12 +453,12 @@ export default function LedgerSection({ showToast }) {
             const cardsShown = [
               <StatCard key="invoice" label="Waiting for invoice" value={stats.waiting} sub={stats.waiting ? `${inr(stats.waitingAmount)} ordered, not booked${stats.waitingOverdue ? ` · ${stats.waitingOverdue} overdue` : ''}` : 'nothing waiting'} tone={stats.waitingOverdue ? 'text-amber-800' : 'text-stone-600'} active={p.lstatus === 'waiting_invoice'} onClick={() => goTo('waiting_invoice')} />,
               <StatCard key="complete" label="Complete" value={stats.complete} sub="net to zero" tone="text-emerald-800" active={p.lstatus === 'complete'} onClick={() => goTo('complete')} />,
-              channel !== 'myntra' && <StatCard key="transit" label="COD in transit" value={stats.in_transit} sub={`${inr(stats.transitAmount)} due on delivery`} tone="text-sky-800" active={p.lstatus === 'in_transit'} onClick={() => goTo('in_transit')} />,
-              channel !== 'myntra' && <StatCard key="rto" label="RTO on the way" value={stats.rto} sub={`${inr(stats.rtoAmount)} to reverse when back`} tone="text-sky-800" active={p.lstatus === 'rto_on_the_way'} onClick={() => goTo('rto_on_the_way')} />,
-              <StatCard key="waiting" label="Waiting for parcel" value={stats.awaiting_return} sub={channel === 'myntra' ? `${inr(stats.awaitingAmount)} sold, parcel not back` : `${inr(stats.awaitingAmount)} refunded, goods not back`} tone="text-sky-800" active={p.lstatus === 'awaiting_return'} onClick={() => goTo('awaiting_return')} />,
-              hasMyntra && channel !== 'shopify' && <StatCard key="settle" label="Awaiting Myntra payment" value={stats.settlement} sub={`${inr(stats.settlementAmount)} owed by Myntra`} tone="text-sky-800" active={p.lstatus === 'awaiting_settlement'} onClick={() => goTo('awaiting_settlement')} />,
-              channel !== 'myntra' && <StatCard key="payout" label="Awaiting GoKwik payout" value={stats.payout} sub={stats.payout ? `${inr(stats.payoutAmount)} held by GoKwik` : 'nothing waiting'} tone="text-sky-800" active={p.lstatus === 'awaiting_payout'} onClick={() => goTo('awaiting_payout')} />,
-              channel !== 'myntra' && <StatCard key="courier" label="COD with Velocity" value={stats.courier} sub={stats.courier ? `${inr(stats.courierAmount)} collected, not yet paid in${stats.courierOverdue ? ` · ${stats.courierOverdue} overdue` : ''}` : 'nothing waiting'} tone={stats.courierOverdue ? 'text-amber-800' : 'text-sky-800'} active={p.lstatus === 'with_courier'} onClick={() => goTo('with_courier')} />,
+              !inMarket && <StatCard key="transit" label="COD in transit" value={stats.in_transit} sub={`${inr(stats.transitAmount)} due on delivery`} tone="text-sky-800" active={p.lstatus === 'in_transit'} onClick={() => goTo('in_transit')} />,
+              !inMarket && <StatCard key="rto" label="RTO on the way" value={stats.rto} sub={`${inr(stats.rtoAmount)} to reverse when back`} tone="text-sky-800" active={p.lstatus === 'rto_on_the_way'} onClick={() => goTo('rto_on_the_way')} />,
+              <StatCard key="waiting" label="Waiting for parcel" value={stats.awaiting_return} sub={inMarket ? `${inr(stats.awaitingAmount)} sold, parcel not back` : `${inr(stats.awaitingAmount)} refunded, goods not back`} tone="text-sky-800" active={p.lstatus === 'awaiting_return'} onClick={() => goTo('awaiting_return')} />,
+              hasMarket && channel !== 'shopify' && <StatCard key="settle" label={settleLabel} value={stats.settlement} sub={`${inr(stats.settlementAmount)} owed by ${marketName}`} tone="text-sky-800" active={p.lstatus === 'awaiting_settlement'} onClick={() => goTo('awaiting_settlement')} />,
+              !inMarket && <StatCard key="payout" label="Awaiting GoKwik payout" value={stats.payout} sub={stats.payout ? `${inr(stats.payoutAmount)} held by GoKwik` : 'nothing waiting'} tone="text-sky-800" active={p.lstatus === 'awaiting_payout'} onClick={() => goTo('awaiting_payout')} />,
+              !inMarket && <StatCard key="courier" label="COD with Velocity" value={stats.courier} sub={stats.courier ? `${inr(stats.courierAmount)} collected, not yet paid in${stats.courierOverdue ? ` · ${stats.courierOverdue} overdue` : ''}` : 'nothing waiting'} tone={stats.courierOverdue ? 'text-amber-800' : 'text-sky-800'} active={p.lstatus === 'with_courier'} onClick={() => goTo('with_courier')} />,
               <StatCard key="attention" label="Needs attention" value={stats.attention} sub={stats.attention ? `${inr(Math.abs(stats.attentionAmount))} net` : 'nothing to do'} tone={stats.attention ? 'text-amber-800' : 'text-stone-500'} active={p.lstatus === 'attention'} onClick={() => goTo('attention')} />,
             ].filter(Boolean);
             const cols = { 4: 'xl:grid-cols-4', 5: 'xl:grid-cols-5', 6: 'xl:grid-cols-6', 7: 'xl:grid-cols-7', 8: 'xl:grid-cols-8', 9: 'xl:grid-cols-5', 10: 'xl:grid-cols-5' }[cardsShown.length];
@@ -478,7 +493,7 @@ export default function LedgerSection({ showToast }) {
                   const ex = exceptionOf(o);
                   return (
                     <button key={o.order_name} type="button" onClick={() => findOrder(o.order_name)} className={`block w-full text-left text-xs rounded px-1.5 py-1 ${ex ? 'text-amber-900 hover:bg-amber-100/60' : 'text-stone-700 hover:bg-stone-100'}`}>
-                      <span className="font-mono font-medium">{nameOf(o)}</span>{channelOf(o) === 'myntra' ? ' · Myntra' : ''}{' · '}{fmtDate(o.sale_date)}{o.state ? ` · ${o.state}` : ''}{' · '}{inr(o.waiting?.amount)}{o.waiting?.mode ? ` · ${MODE_LABEL[o.waiting.mode] || o.waiting.mode}` : ''}
+                      <span className="font-mono font-medium">{nameOf(o)}</span>{isMarketplace(channelOf(o)) ? ` · ${labelOf(o)}` : ''}{' · '}{fmtDate(o.sale_date)}{o.state ? ` · ${o.state}` : ''}{' · '}{inr(o.waiting?.amount)}{o.waiting?.mode ? ` · ${modeLabel(o, o.waiting.mode)}` : ''}
                       {ex && <div className="text-amber-800/80 mt-0.5">{ex.reason}</div>}
                     </button>
                   );
@@ -509,8 +524,8 @@ export default function LedgerSection({ showToast }) {
 
           <div className="bg-white rounded-lg border border-stone-200">
             <div className="p-3 sm:p-4 space-y-3 border-b border-stone-100">
-              {hasMyntra && <Pills value={channel} onChange={id => { setP({ lchan: id, lstatus: 'all' }); setOpenOrder(null); }} options={CHANNELS.map(c => ({ ...c, count: channelCounts[c.id] }))} />}
-              <Pills value={p.lstatus} onChange={goTo} options={STATUS_FILTERS.filter(f => (f.id !== 'awaiting_settlement' || (hasMyntra && channel !== 'shopify')) && !(channel === 'myntra' && SHOPIFY_ONLY.has(f.id))).map(f => ({ ...f, count: counts[f.id] }))} />
+              {hasMarket && <Pills value={channel} onChange={id => { setP({ lchan: id, lstatus: 'all' }); setOpenOrder(null); }} options={CHANNELS.filter(c => c.id === 'all' || c.id === 'shopify' || present.has(c.id)).map(c => ({ ...c, count: channelCounts[c.id] }))} />}
+              <Pills value={p.lstatus} onChange={goTo} options={STATUS_FILTERS.filter(f => (f.id !== 'awaiting_settlement' || (hasMarket && channel !== 'shopify')) && !(inMarket && SHOPIFY_ONLY.has(f.id))).map(f => ({ ...f, ...(f.id === 'awaiting_settlement' ? { label: settleLabel } : {}), count: counts[f.id] }))} />
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2 top-1/2 -translate-y-1/2" />

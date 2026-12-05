@@ -1,8 +1,9 @@
-// Myntra sales per SKU, for the Pipeline Health velocity. Tested in channel-velocity.test.ts.
+// Marketplace sales per SKU (Myntra, Nykaa Fashion), for the Pipeline Health velocity. Tested in channel-velocity.test.ts.
 //
-// Stock is one pool that Unicommerce pushes to Shopify and Myntra, so the days of stock left have to be divided by the
-// sales of BOTH channels. Shopify's sales come from ShopifyQL (shopify-sync); Myntra's come from Unicommerce, one row per
-// piece in public.myntra_order_lines, read by the myntra-velocity function. pipeline_health() adds the two.
+// Stock is one pool that Unicommerce pushes to Shopify and every marketplace, so the days of stock left have to be divided by
+// the sales of ALL channels. Shopify's sales come from ShopifyQL (shopify-sync); a marketplace's come from Unicommerce, one row
+// per piece in public.myntra_order_lines (the name is historical: it holds every marketplace, `channel` says which), read by the
+// myntra-velocity function. pipeline_health() adds them up (migrations 038, 056).
 //
 // What counts is what Shopify's own "net items sold" counts:
 //   • a piece is sold on the day its order was placed (UC `created`), unless the piece was cancelled;
@@ -10,9 +11,7 @@
 //     (the courier is allocated, the parcel is on its way) is not taken off yet: that piece is not back on the shelf, so the
 //     stock it would be divided into has not got it back either.
 
-import { CHANNEL } from './myntra-fulfil.ts';
-
-export { CHANNEL };
+import type { MarketplaceId } from './marketplaces.ts';
 
 export const DAY_MS = 86_400_000;
 export const SEARCH_WINDOW_MS = 30 * DAY_MS;      // Unicommerce's order search takes at most 31 days
@@ -24,6 +23,7 @@ export const MAX_FETCH = 60;                      // orders read from Unicommerc
 export type ReturnState = 'expected' | 'received';
 
 export type Line = {
+  channel: MarketplaceId;                         // which marketplace sold it
   item_code: string;
   order_code: string;
   sku: string;
@@ -48,10 +48,10 @@ export function splitSku(sku: unknown): { style_code: string; size: string } | n
 }
 
 /**
- * One row per piece of a Unicommerce Myntra order (`saleOrderDTO` from oms/saleorder/get).
+ * One row per piece of a Unicommerce marketplace order (`saleOrderDTO` from oms/saleorder/get), Myntra unless said otherwise.
  * `skipped` names the items whose SKU is not "style-size", so they are not silently lost.
  */
-export function linesFromOrder(so: any): { lines: Line[]; skipped: string[] } {
+export function linesFromOrder(so: any, channel: MarketplaceId = 'myntra'): { lines: Line[]; skipped: string[] } {
   const orderedMs = Number(so?.created);
   if (!so?.code || !Number.isFinite(orderedMs) || orderedMs <= 0) return { lines: [], skipped: [] };
   const updatedMs = Number(so.updated) > 0 ? Number(so.updated) : orderedMs;
@@ -80,6 +80,7 @@ export function linesFromOrder(so: any): { lines: Line[]; skipped: string[] } {
     // An item Unicommerce itself marks RETURNED counts as received even if the return record carries no date.
     const receivedMs = cancelled ? undefined : (received.get(code) ?? (it.statusCode === 'RETURNED' ? updatedMs : undefined));
     lines.push({
+      channel,
       item_code: code,
       order_code: String(so.code),
       sku,
@@ -134,5 +135,29 @@ export function ordersToFetch(
 export function searchWindows(fromMs: number, toMs: number): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (let start = fromMs; start < toMs; start += SEARCH_WINDOW_MS) out.push([start, Math.min(start + SEARCH_WINDOW_MS, toMs)]);
+  return out;
+}
+
+// ── Marketplaces listed through their packages (Nykaa) ──────────────────────────────────────────
+// Every package of the channel would be read again every 30 minutes, and each Unicommerce answer counts as Supabase egress, so after
+// the first run only the packages updated since the last good run are listed (with an hour's margin), and the orders already stored
+// are added from the database: ordersToFetch then finds the new ones, the changed ones and the young ones due a re-read, as it does
+// for Myntra's full search.
+
+export const LIST_MARGIN_MS = 3_600_000;
+
+/** How to list a package-listed channel this run: everything created since `fromMs`, or only what was updated since the last good run. */
+export function packageListing(lastOkAt: string | null | undefined, storedOrders: number, fromMs: number, nowMs: number):
+  { dateType: 'CREATED' | 'UPDATED'; fromMs: number } {
+  const last = Date.parse(String(lastOkAt ?? ''));
+  if (!storedOrders || !Number.isFinite(last) || last > nowMs) return { dateType: 'CREATED', fromMs };
+  return { dateType: 'UPDATED', fromMs: Math.max(fromMs, last - LIST_MARGIN_MS) };
+}
+
+/** The listed orders plus the stored ones that were not listed (as they were last read), so every stored order is considered. */
+export function withStored(listed: Array<{ code: string; created: number; updated: number }>, known: Map<string, KnownOrder>) {
+  const out = [...listed];
+  const seen = new Set(listed.map(l => l.code));
+  for (const [code, k] of known) if (!seen.has(code)) out.push({ code, created: k.ordered_ms, updated: k.updated_ms });
   return out;
 }

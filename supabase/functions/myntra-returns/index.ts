@@ -44,6 +44,7 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 import { CORS, cronKeyValid, json, requireAdmin, setting } from '../_shared/shopify-admin.ts';
 import { completeReturn, ucErrorText, ucPost } from '../_shared/unicommerce.ts';
 import { linesFromOrder } from '../_shared/channel-velocity.ts';
+import { marketplaceByChannel } from '../_shared/marketplaces.ts';
 import {
   MAX_ATTEMPTS, decide, detailRequest, needsDetail, openReturnsOf, openRow, parseDetail, readReturns, receivedIn, remarksFor, retryAt,
   returnInvoiceOf, staleCodes, unsettledOrders,
@@ -134,8 +135,9 @@ async function readOrder(admin: SupabaseClient, code: string): Promise<any> {
 async function openOrders(admin: SupabaseClient): Promise<string[]> {
   const codes = new Set<string>();
   for (let from = 0; ; from += 1000) {
+    // The table holds every marketplace's pieces (migration 056): only Myntra's returns are received by this job.
     const { data, error } = await admin.from('myntra_order_lines').select('order_code')
-      .eq('return_state', 'expected').eq('cancelled', false).order('item_code').range(from, from + 999);
+      .eq('channel', 'myntra').eq('return_state', 'expected').eq('cancelled', false).order('item_code').range(from, from + 999);
     if (error) throw new Error(`could not read the open Myntra returns: ${error.message}`);
     for (const r of data ?? []) codes.add(String(r.order_code));
     if ((data ?? []).length < 1000) break;
@@ -378,7 +380,7 @@ async function closeIfReceived(admin: SupabaseClient, so: any, returnCode: strin
 // The pieces of the order as Unicommerce shows them now (the same rows myntra-velocity keeps), so the velocity and the list of
 // open returns follow at once instead of at the next velocity run.
 async function refreshLines(admin: SupabaseClient, so: any) {
-  const parsed = linesFromOrder(so);
+  const parsed = linesFromOrder(so, marketplaceByChannel(so?.channel)?.id ?? 'myntra');
   if (!parsed.lines.length) return;
   const now = new Date().toISOString();
   await admin.from('myntra_order_lines').upsert(parsed.lines.map(l => ({ ...l, synced_at: now })), { onConflict: 'item_code' });
@@ -388,6 +390,8 @@ async function refreshLines(admin: SupabaseClient, so: any) {
 async function receiveOne(admin: SupabaseClient, orderCode: string, returnCode: string) {
   if (!orderCode || !returnCode) throw new Error('order (the Unicommerce order code) and return_code are required');
   const so = await readOrder(admin, orderCode);
+  // Myntra's tracking codes are what the rules read: another marketplace's order (Nykaa) is not received by this job.
+  if (so?.channel && so.channel !== 'MYNTRAPPMP') return { received: false, reason: `order ${orderCode} is a ${so.channel} order, not Myntra's: this job only receives Myntra returns` };
   const reading = readReturns(so);
   const ret = reading.receive.find(r => r.code === returnCode);
   if (!ret) {
@@ -432,7 +436,7 @@ async function status(admin: SupabaseClient) {
   const { data: attention } = await admin.from('myntra_returns')
     .select('return_code, order_code, kind, status, attempts, detail, awb, skus, updated_at').in('status', ['failed', 'attention', 'unverified'])
     .order('updated_at', { ascending: false }).limit(30);
-  const { count: expected } = await admin.from('myntra_order_lines').select('item_code', { count: 'exact', head: true }).eq('return_state', 'expected').eq('cancelled', false);
+  const { count: expected } = await admin.from('myntra_order_lines').select('item_code', { count: 'exact', head: true }).eq('channel', 'myntra').eq('return_state', 'expected').eq('cancelled', false);
   const { data: last } = await admin.from('app_settings').select('value').eq('key', LAST_RUN_KEY).maybeSingle();
   return { mode: cfg.mode, limit: cfg.limit, counts, open_pieces: expected ?? 0, attention: attention ?? [], last_run: last?.value ?? null };
 }

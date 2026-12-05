@@ -62,7 +62,7 @@ export async function lookupVelocity(
 }
 
 // An order a run could not read all its inputs for. `key` is what the run queue holds for it: the Shopify order id,
-// or "M:<Unicommerce code>" for a Myntra order.
+// or "M:<Unicommerce code>" for a marketplace order (Myntra, Nykaa).
 export type Held = { key: number | string; order: string; why: string };
 
 export function partitionHeld<T extends { order: string; orderId: number | null; facts: { channelRef?: string }; held?: string }>(

@@ -3,7 +3,7 @@
 // item statusCode DELIVERED / DISPATCHED / CANCELLED, and returns that are COURIER_ALLOCATED or RETURN_EXPECTED until they arrive.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isOpen, linesFromOrder, ordersToFetch, searchWindows, splitSku, DAY_MS, REFRESH_MS, SEARCH_WINDOW_MS, type KnownOrder } from './channel-velocity.ts';
+import { isOpen, linesFromOrder, ordersToFetch, packageListing, searchWindows, splitSku, withStored, DAY_MS, REFRESH_MS, SEARCH_WINDOW_MS, type KnownOrder } from './channel-velocity.ts';
 
 const T0 = Date.parse('2026-10-05T06:00:00Z');
 const NOW = Date.parse('2026-10-31T06:00:00Z');
@@ -27,7 +27,7 @@ test('a delivered piece is one sale on the day its order was placed', () => {
   assert.deepEqual(skipped, []);
   assert.equal(lines.length, 1);
   assert.deepEqual(lines[0], {
-    item_code: 'I1', order_code: 'b210977e', sku: 'TULA-BLUE-DRESS-56-XS', style_code: 'TULA-BLUE-DRESS-56', size: 'XS',
+    channel: 'myntra', item_code: 'I1', order_code: 'b210977e', sku: 'TULA-BLUE-DRESS-56-XS', style_code: 'TULA-BLUE-DRESS-56', size: 'XS',
     ordered_at: '2026-10-05T06:00:00.000Z', cancelled: false, return_state: null, returned_at: null, uc_updated_at: '2026-10-05T07:00:00.000Z',
   });
 });
@@ -119,4 +119,34 @@ test('search windows never exceed the 31 days Unicommerce allows and cover the w
   for (const [a, b] of w) assert.ok(b - a <= SEARCH_WINDOW_MS);
   for (let i = 1; i < w.length; i++) assert.equal(w[i][0], w[i - 1][1]);
   assert.deepEqual(searchWindows(NOW, NOW), []);
+});
+
+test('a Nykaa order is the same pieces, marked as Nykaa', () => {
+  // NYK-48309667-2295677-2-1 as oms/saleorder/get gave it on 5 Dec 2026 (one piece, dispatched).
+  const so = { code: 'NYK-48309667-2295677-2-1', created: T0, updated: T0 + 60_000, returns: [],
+    saleOrderItems: [{ code: 'NYK-48309667-2295677-2-1~1-1', itemSku: 'MONA-WHITE-DRESS-58-S', statusCode: 'DISPATCHED', totalQuantity: 1 }] };
+  const { lines } = linesFromOrder(so, 'nykaa');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].channel, 'nykaa');
+  assert.equal(lines[0].style_code, 'MONA-WHITE-DRESS-58');
+  assert.equal(lines[0].return_state, null);
+});
+
+test('a package-listed channel lists everything on its first run, then only what changed since the last good run', () => {
+  const from = NOW - 75 * DAY_MS;
+  assert.deepEqual(packageListing(null, 0, from, NOW), { dateType: 'CREATED', fromMs: from });
+  assert.deepEqual(packageListing('2026-10-31T05:30:00Z', 0, from, NOW), { dateType: 'CREATED', fromMs: from });     // nothing stored yet
+  assert.deepEqual(packageListing('2026-10-31T05:30:00Z', 12, from, NOW), { dateType: 'UPDATED', fromMs: Date.parse('2026-10-31T04:30:00Z') });
+  assert.deepEqual(packageListing('not a date', 12, from, NOW), { dateType: 'CREATED', fromMs: from });
+});
+
+test('stored orders that were not listed are still considered, as they were last read', () => {
+  const known = new Map<string, KnownOrder>([
+    ['A', { updated_ms: T0, synced_ms: T0, ordered_ms: T0, open: true }],
+    ['B', { updated_ms: T0, synced_ms: NOW, ordered_ms: T0, open: true }],
+  ]);
+  const els = withStored([{ code: 'B', created: T0, updated: T0 + 1 }, { code: 'C', created: T0, updated: T0 }], known);
+  assert.deepEqual(els.map(e => e.code), ['B', 'C', 'A']);
+  // C is new, B changed, A is young and unread for weeks: all three are read.
+  assert.deepEqual(ordersToFetch(els, known, NOW), ['C', 'B', 'A']);
 });

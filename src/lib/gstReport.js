@@ -1,7 +1,7 @@
 // Analytics → GST: one month's outward supplies, ready for GSTR-1, worked out from the stored order ledger.
 //
 // The rules are the owner's (14 Oct and 18 Nov 2026), and they are the ones the ledger already follows:
-//   * A SALE counts in the month the ORDER was placed (Shopify's order time, Myntra's order time, both IST), whether or not any
+//   * A SALE counts in the month the ORDER was placed (Shopify's order time, a marketplace's order time, both IST), whether or not any
 //     money has arrived. Orders that nobody has paid yet are in the month's sales; only the money side is "still open".
 //   * A RETURN reduces the month its CREDIT NOTE is dated (Unicommerce's return invoice, or the ERP's own credit note when
 //     Unicommerce's is missing or short), not the month of the sale.
@@ -12,6 +12,8 @@
 // Everything here is a pure function of ledger rows (ledger_entries and ledger_orders), so it can be tested without a database.
 // Amounts are rupees to the paisa; GST amounts are what the ledger booked (tax = amount - amount / (1 + rate), as in the ledger).
 
+import { MARKETPLACES, LEDGER_CHANNELS, CHANNEL_LABEL as LABELS, marketplaceById } from './marketplaces.js';
+
 export const MYNTRA_GSTIN = '29AAECM9636P1ZJ';        // Myntra Designs' ordinary Karnataka registration: the supplier its fee invoices come from (GSTR-2B, GSTR-3B)
 // Myntra Designs' TAX COLLECTOR (TCS) registration for Uttar Pradesh: the e-commerce operator GSTIN its supplies are reported under in GSTR-1 Table 14(a). The 14th character is 'C' for a tax collector.
 // Read from the owner's own GST portal on 19 Nov 2026: GSTR-2A, September 2026, "TCS Credit Received": GSTIN of the collector 09AAECM9636P1CW (net liable ₹1,168.00, TCS ₹5.84).
@@ -21,8 +23,11 @@ export const MYNTRA_ECO_GSTIN = '09AAECM9636P1CW';
 const A = { sales: 'GST SALES', salesReturn: 'GST SALES RETURN', igst: 'IGST OUTPUT UP', cgst: 'CGST Output UP', sgst: 'SGST Output UP' };
 export const GST_ACCOUNTS = Object.values(A);
 export const GST_VOUCHERS = ['sale', 'credit_note', 'invoice'];
-export const CHANNELS = ['shopify', 'myntra'];
-export const CHANNEL_LABEL = { shopify: 'Shopify', myntra: 'Myntra' };
+// Shopify and every marketplace (Myntra, Nykaa Fashion: marketplaces.js, where each one's Table 14(a) GSTIN is kept).
+export const CHANNELS = LEDGER_CHANNELS;
+export const CHANNEL_LABEL = LABELS;
+/** The GSTIN a marketplace's sales are summarised under in GSTR-1 Table 14(a): its tax collector registration, or null while not known. */
+export const ecoGstinOf = (channel) => marketplaceById(channel)?.ecoGstin ?? null;
 
 const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
 const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -115,7 +120,7 @@ export function buildGstReport({ month, entries = [], orders = [], waiting = [] 
   const docs = documentsOf(entries, byOrder, month);
 
   const rows = new Map();             // channel | state code | rate  ->  one row of the state-wise table
-  const totals = { shopify: { sales: bucket(), fees: bucket(), returns: bucket() }, myntra: { sales: bucket(), fees: bucket(), returns: bucket() } };
+  const totals = Object.fromEntries(CHANNELS.map(ch => [ch, { sales: bucket(), fees: bucket(), returns: bucket() }]));
   for (const d of docs) {
     const ch = CHANNELS.includes(d.channel) ? d.channel : 'shopify';
     const k = `${ch}|${d.stateCode || '??'}|${d.ratePct}`;
@@ -152,6 +157,11 @@ export function buildGstReport({ month, entries = [], orders = [], waiting = [] 
   if (earlier.length) {
     checks.push({ id: 'earlier', level: 'info', text: `${earlier.length} Myntra order${earlier.length === 1 ? ' was' : 's were'} placed before the books started and ${earlier.length === 1 ? 'is' : 'are'} booked in this month, as decided (${earlier.map(o => o.order_name).join(', ')}).` });
   }
+  // A marketplace collects TCS, so its sales are summarised in Table 14(a) under its tax collector GSTIN: say so when that is not known.
+  for (const mp of MARKETPLACES) {
+    if (mp.ecoGstin || !(totals[mp.id].sales.docs + totals[mp.id].returns.docs)) continue;
+    checks.push({ id: `eco_${mp.id}`, level: 'warn', text: `${mp.label}'s sales this month (net taxable value ${totals[mp.id].net.taxable.toFixed(2)}) are in Table 7 and also go in Table 14(a) under ${mp.label}'s tax collector (TCS) GSTIN, which the ERP does not know yet. Read it on the GST portal (GSTR-2A, TCS credits) once ${mp.label} has filed, and add it to the ERP.` });
+  }
   const stateSum = states.reduce((s, r) => r2(s + r.net.taxable), 0);
   if (Math.abs(stateSum - totals.all.net.taxable) > 0.01) checks.push({ id: 'sums', level: 'error', text: `The state-wise table (${stateSum}) does not add up to the documents (${totals.all.net.taxable}). Do not use these figures.` });
 
@@ -166,10 +176,11 @@ export function buildGstReport({ month, entries = [], orders = [], waiting = [] 
 }
 
 /**
- * The rows of the state-wise table with a total line. 'shopify' and 'myntra' are one channel each; 'all' merges the two by state
- * and rate: Shopify's and Myntra's consumer sales together, which is what GSTR-1 Table 7 (B2C, state and rate wise) holds.
- * Myntra's sales are in Table 7 AND summarised again under Myntra's GSTIN in Table 14(a) (the GSTN advisory on Notification
- * 26/2022: the Table 14(a) summary is of supplies "already reported in any table 4 to 10"), so 'myntra' is the Table 14(a) figure.
+ * The rows of the state-wise table with a total line. 'shopify', 'myntra' and 'nykaa' are one channel each; 'all' merges them by
+ * state and rate: every channel's consumer sales together, which is what GSTR-1 Table 7 (B2C, state and rate wise) holds.
+ * A marketplace's sales are in Table 7 AND summarised again under its GSTIN in Table 14(a) (the GSTN advisory on Notification
+ * 26/2022: the Table 14(a) summary is of supplies "already reported in any table 4 to 10"), so a marketplace on its own is its
+ * Table 14(a) figure.
  */
 export const OUR_STATE_CODE = '09';                      // Uttar Pradesh: a sale to this state is CGST + SGST, every other state IGST
 /**

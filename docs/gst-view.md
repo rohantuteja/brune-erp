@@ -28,15 +28,17 @@ the arithmetic is in the browser (`src/lib/gstReport.js`, tested), so the figure
   already been reported in any table 4 to 10", that is a summary under Myntra's GSTIN (Myntra Designs' tax collector registration for UP, **09AAECM9636P1CW**: the 14th character is C for a tax collector, read from the owner's GST portal, GSTR-2A September 2026, TCS Credit Received; not the ordinary Karnataka 29AAECM9636P1ZJ, and not 29AAECM9636P2CT, which the portal says is cancelled) of sales
   already in Table 7. "No taxable value or tax liabilities will be auto-populated from this table to GSTR-3B": tax is paid on
   the normal tables, and the TCS Myntra deducts is claimed from the cash ledger, not through GSTR-1. Table 14(b) and Table 15
-  are for section 9(5) supplies (services such as transport and accommodation, not apparel). So the view's **Both channels**
-  figure is Table 7 and its **Myntra** figure is Table 14(a); Myntra must not be left out of Table 7. The portal's Table 14 fields
+  are for section 9(5) supplies (services such as transport and accommodation, not apparel). So the view's **All channels**
+  figure is Table 7 and its **Myntra** figure is Table 14(a); Myntra must not be left out of Table 7. Nykaa Fashion (from
+  30 Nov 2026) is the same: in Table 7, and on its own in Table 14(a) under its tax collector GSTIN, which is not known yet
+  (docs/nykaa-fashion.md); the page and the Excel say so until it is added to `src/lib/marketplaces.js`. The portal's Table 14 fields
   are the operator's GSTIN, the net value of supplies and the tax amounts; the advisory spells out "net of credit / debit note"
   only for 14(b), so the 14(a) value is shown net of Myntra's credit notes to agree with Table 7, which the accountant should
   confirm. Amendments go in Table 14A.
 
 ## What is on the page
 
-- A month picker (from the accounting start date; the last finished month is the default) and a switch: **Both channels (Table 7)** (the default), **Myntra (Table 14)**, Shopify only.
+- A month picker (from the accounting start date; the last finished month is the default) and a switch: **All channels (Table 7)** (the default), **Myntra (Table 14)**, **Nykaa Fashion (Table 14)** in a month Nykaa sold, Shopify only.
 - Four cards: sales (sales invoices + fee invoices), credit notes, net taxable value, net GST (IGST, CGST, SGST).
 - Checks: every document has a state; no order waiting for an invoice; how many credit notes and invoices the ERP issued
   itself (they carry `ERP/CN/2627/NNNN` and `ERP/IN/2627/NNNN` numbers from the ledger, `docs/document-numbers.md`; an unnumbered one is a warning); the

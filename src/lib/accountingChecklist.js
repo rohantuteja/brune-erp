@@ -182,7 +182,7 @@ export function buildChecklist(d) {
         : { id: 'ledger', title: 'Refresh the order ledger before exporting', status: 'todo', detail: `The last refresh was ${dmy(d.ledgerRun.finishedAt)}.`, link: { label: 'Ledger', tab: 'ledger' } });
 
   const open = o.open || {};
-  const bits = [['awaiting_payout', 'waiting for a gateway payout'], ['awaiting_settlement', 'waiting for a Myntra settlement'], ['awaiting_return', 'waiting for a returned parcel'], ['rto_on_the_way', 'returning to origin']].filter(([k]) => open[k]);
+  const bits = [['awaiting_payout', 'waiting for a gateway payout'], ['awaiting_settlement', 'waiting for a marketplace settlement (Myntra, Nykaa)'], ['awaiting_return', 'waiting for a returned parcel'], ['rto_on_the_way', 'returning to origin']].filter(([k]) => open[k]);
   add('clear', { id: 'open', title: 'Open items (they close by themselves)', status: 'info', detail: bits.length ? bits.map(([k, w]) => `${open[k]} ${w}`).join(' · ') + '. Their later entries go into the month they happen in.' : 'None.', link: { label: 'Ledger', tab: 'ledger' } });
 
   // ── 4. Tally ──

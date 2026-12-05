@@ -16,6 +16,8 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { ucPost } from '../_shared/unicommerce.ts';
+import { MARKETPLACES } from '../_shared/marketplaces.ts';
+import { listOrders } from '../_shared/marketplace-orders.ts';
 import { SHIPPED } from '../_shared/uc-returns.ts';
 import { type AuditEvent, replay, settleOwed } from '../_shared/backorders.ts';
 
@@ -62,7 +64,7 @@ type AuditBody = {
 };
 
 // Replay every SKU from a known starting stock the way Unicommerce handles it
-// (../_shared/backorders.ts, replay): orders from Shopify and Myntra take stock
+// (../_shared/backorders.ts, replay): orders from Shopify, Myntra and Nykaa take stock
 // or wait for it, batches, RTOs and returns bring stock in and go to waiting
 // items first, and a Shopify order shipped while still waiting is owed. A
 // SKU's result is only trusted when the replay ends on Unicommerce's actual
@@ -119,33 +121,36 @@ async function auditStock(ctx: Ctx, body: AuditBody) {
     after = r.data?.orders?.pageInfo?.hasNextPage ? r.data.orders.pageInfo.endCursor : null;
   } while (after);
 
-  // Myntra orders, from Unicommerce (its own channel; timestamps are the order's).
-  const search = await ucPost(ctx.admin, '/services/rest/v1/oms/saleOrder/search', {
-    channel: 'MYNTRAPPMP', dateType: 'CREATED', fromDate: lookback, toDate: new Date().toISOString(),
-    searchOptions: { displayLength: 500, displayStart: 0 },
-  });
-  for (const e of search?.elements ?? []) {
-    const so = (await ucPost(ctx.admin, '/services/rest/v1/oms/saleorder/get', { code: e.code }))?.saleOrderDTO;
-    if (!so) { warnings.push(`Myntra order ${e.code} could not be read`); continue; }
-    const created = Number(so.created), updated = Number(so.updated);
-    for (const i of so.saleOrderItems ?? []) {
-      if (!scope.has(i.itemSku)) continue;
-      const unit = `uc:${so.code}:${i.code}`;
-      if (created >= since) {
-        units.set(unit, { code: String(so.code), order: `Myntra ${so.displayOrderCode}`, channel: 'MYNTRAPPMP' });
-        push(i.itemSku, { at: created, kind: 'order', unit, order: `Myntra ${so.displayOrderCode}` });
-        if (i.statusCode === 'CANCELLED') push(i.itemSku, { at: updated, kind: 'release', unit });
-        else if (SHIPPED.has(i.statusCode) || /RETURN/.test(i.statusCode)) push(i.itemSku, { at: updated, kind: 'dispatch', unit });
-      } else if (i.statusCode === 'CANCELLED' && updated >= since) {
-        push(i.itemSku, { at: updated, kind: 'add', qty: 1, why: `Myntra ${so.displayOrderCode} cancelled` });
+  // Marketplace orders (Myntra, Nykaa Fashion), from Unicommerce (their own channels; timestamps are the order's). Nykaa's are found
+  // through their shipping packages (_shared/marketplace-orders.ts: Unicommerce's order search fails on them).
+  for (const mp of MARKETPLACES) {
+    let listed: Array<{ code: string }> = [];
+    try { listed = await listOrders((path, body) => ucPost(ctx.admin, path, body), mp, { fromMs: Date.parse(lookback), dateType: 'CREATED' }); }
+    catch (err) { warnings.push(`${mp.label} orders could not be listed: ${err instanceof Error ? err.message : String(err)}`); }
+    for (const e of listed) {
+      const so = (await ucPost(ctx.admin, '/services/rest/v1/oms/saleorder/get', { code: e.code }))?.saleOrderDTO;
+      if (!so) { warnings.push(`${mp.label} order ${e.code} could not be read`); continue; }
+      const created = Number(so.created), updated = Number(so.updated);
+      const name = `${mp.label} ${so.displayOrderCode}`;
+      for (const i of so.saleOrderItems ?? []) {
+        if (!scope.has(i.itemSku)) continue;
+        const unit = `uc:${so.code}:${i.code}`;
+        if (created >= since) {
+          units.set(unit, { code: String(so.code), order: name, channel: mp.ucChannel });
+          push(i.itemSku, { at: created, kind: 'order', unit, order: name });
+          if (i.statusCode === 'CANCELLED') push(i.itemSku, { at: updated, kind: 'release', unit });
+          else if (SHIPPED.has(i.statusCode) || /RETURN/.test(i.statusCode)) push(i.itemSku, { at: updated, kind: 'dispatch', unit });
+        } else if (i.statusCode === 'CANCELLED' && updated >= since) {
+          push(i.itemSku, { at: updated, kind: 'add', qty: 1, why: `${name} cancelled` });
+        }
       }
-    }
-    for (const ret of so.returns ?? []) {
-      const at = Number(ret.inventoryReceivedDate ?? ret.returnCompletedDate ?? 0);
-      if (!at || at < since) continue;
-      for (const ri of ret.returnItems ?? []) {
-        const sku = (so.saleOrderItems ?? []).find((x: any) => String(x.code) === String(ri.saleOrderItemCode))?.itemSku;
-        if (sku) push(sku, { at, kind: 'add', qty: 1, why: `Myntra ${so.displayOrderCode} return received` });
+      for (const ret of so.returns ?? []) {
+        const at = Number(ret.inventoryReceivedDate ?? ret.returnCompletedDate ?? 0);
+        if (!at || at < since) continue;
+        for (const ri of ret.returnItems ?? []) {
+          const sku = (so.saleOrderItems ?? []).find((x: any) => String(x.code) === String(ri.saleOrderItemCode))?.itemSku;
+          if (sku) push(sku, { at, kind: 'add', qty: 1, why: `${name} return received` });
+        }
       }
     }
   }

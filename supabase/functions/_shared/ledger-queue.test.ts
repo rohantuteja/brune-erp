@@ -11,7 +11,7 @@ const REREAD = 12 * HOUR;
 const shopify = (orderId: number, status: string, computedAt: number): StoredOrder => ({ orderId, channel: 'shopify', channelRef: null, status, computedAt });
 const myntra = (code: string, status: string, computedAt: number): StoredOrder => ({ orderId: null, channel: 'myntra', channelRef: code, status, computedAt });
 const plan = (over: Partial<Parameters<typeof planReads>[0]>) =>
-  planReads({ now: NOW, rereadMs: REREAD, listedShopify: [], listedMyntra: [], stored: [], ...over });
+  planReads({ now: NOW, rereadMs: REREAD, listedShopify: [], listedMarket: [], stored: [], ...over });
 
 test('the setting: hours become milliseconds, 0 turns the limit off, nonsense is the default', () => {
   assert.equal(parseRereadHours('12'), 12 * HOUR);
@@ -54,7 +54,7 @@ test('with the limit at 0 every stored order is read, as before the change', () 
   assert.equal(mustRead({ status: 'open', computedAt: ago(0.01) }, null, NOW, 0), true);
   const p = plan({ rereadMs: 0, stored: [shopify(1, 'open', ago(0.01)), myntra('m1', 'open', ago(0.01)), shopify(2, 'attention', ago(0.01))] });
   assert.deepEqual(p.shopify.sort(), [1, 2]);
-  assert.deepEqual(p.myntra, ['m1']);
+  assert.deepEqual(p.market, ['m1']);
   assert.equal(p.skippedOpen, 0);
 });
 
@@ -76,10 +76,10 @@ test('the plan: fresh unchanged open orders are counted and left out, stale and 
       myntra('d', 'waiting_invoice', ago(0.5)),
     ],
     listedShopify: [{ id: 3, updatedAt: ago(1) }, { id: 1, updatedAt: ago(30) }],
-    listedMyntra: [{ code: 'c', updatedAt: ago(1) }, { code: 'a', updatedAt: ago(30) }],
+    listedMarket: [{ code: 'c', updatedAt: ago(1) }, { code: 'a', updatedAt: ago(30) }],
   });
   assert.deepEqual(p.shopify.sort((x, y) => x - y), [2, 3, 4]);
-  assert.deepEqual(p.myntra.sort(), ['b', 'c', 'd']);
+  assert.deepEqual(p.market.sort(), ['b', 'c', 'd']);
   assert.equal(p.skippedOpen, 2);
 });
 
@@ -87,17 +87,17 @@ test('a listed order the ledger does not hold as open is always read; one it hol
   const p = plan({
     stored: [shopify(1, 'open', ago(1)), myntra('a', 'open', ago(1))],
     listedShopify: [{ id: 1, updatedAt: ago(30) }, { id: 9, updatedAt: ago(30) }],     // 9: new, or complete
-    listedMyntra: [{ code: 'a', updatedAt: ago(30) }, { code: 'z', updatedAt: ago(30) }],
+    listedMarket: [{ code: 'a', updatedAt: ago(30) }, { code: 'z', updatedAt: ago(30) }],
   });
   assert.deepEqual(p.shopify, [9]);
-  assert.deepEqual(p.myntra, ['z']);
+  assert.deepEqual(p.market, ['z']);
   assert.equal(p.skippedOpen, 2);
 });
 
 test('a stored row with no way to name it is ignored, as it was', () => {
   const p = plan({ stored: [{ orderId: null, channel: 'myntra', channelRef: null, status: 'open', computedAt: ago(50) }, { orderId: null, channel: 'shopify', channelRef: null, status: 'open', computedAt: ago(50) }] });
   assert.deepEqual(p.shopify, []);
-  assert.deepEqual(p.myntra, []);
+  assert.deepEqual(p.market, []);
   assert.equal(p.skippedOpen, 0);
 });
 
@@ -113,8 +113,8 @@ test('what the gate saves: the real mix of 14 orders keeps only a fraction of th
   const stored: StoredOrder[] = [];
   for (let i = 0; i < 10; i++) stored.push(myntra(`m${i}`, 'open', ago(0.5 + i * 0.2)));   // 10 Myntra orders read in the last 2.5 h
   for (let i = 0; i < 4; i++) stored.push(shopify(100 + i, 'open', ago(0.7)));
-  const p = plan({ stored, listedShopify: [{ id: 101, updatedAt: ago(0.1) }], listedMyntra: [{ code: 'm3', updatedAt: ago(0.1) }] });
-  assert.equal(p.shopify.length + p.myntra.length, 2, 'only the two orders that changed');
+  const p = plan({ stored, listedShopify: [{ id: 101, updatedAt: ago(0.1) }], listedMarket: [{ code: 'm3', updatedAt: ago(0.1) }] });
+  assert.equal(p.shopify.length + p.market.length, 2, 'only the two orders that changed');
   assert.equal(p.skippedOpen, 12);
 });
 
@@ -133,4 +133,11 @@ test('a throw further on in the queue means the run made progress: the count sta
   assert.deepEqual(resumeDecision(summary, 120), { resume: true, resumes: 1 });
   assert.deepEqual(resumeDecision(undefined, 0), { resume: true, resumes: 1 });
   assert.deepEqual(resumeDecision({ resumes: 'x', fail_pos: 5 }, 5), { resume: true, resumes: 1 });
+});
+
+test('a Nykaa order is planned like a Myntra one: by its Unicommerce code', () => {
+  const nykaa: StoredOrder = { orderId: null, channel: 'nykaa', channelRef: 'NYK-48309667-2295677-2-1', status: 'waiting_invoice', computedAt: ago(0.2) };
+  const p = plan({ stored: [nykaa], listedMarket: [{ code: 'NYK-48302855-6236381-1-1', updatedAt: ago(0.1) }] });
+  assert.deepEqual(p.market.sort(), ['NYK-48302855-6236381-1-1', 'NYK-48309667-2295677-2-1']);
+  assert.deepEqual(p.shopify, []);
 });

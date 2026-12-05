@@ -12,10 +12,13 @@
 //   Return Prime  its refunds: amount, date, return fee, whether the parcel arrived
 //   cod_deliveries / Velocity   the delivery date of COD parcels and the remittance (UTR) that paid them
 //   GoKwik        its settlement report (gokwik_payments, uploaded by hand): what it paid out per order, its fee and the GST on it
-// and, for Myntra orders (channel MYNTRAPPMP, which live only in Unicommerce): the order, its sale invoice and its
-// return invoices. Myntra is a marketplace: the invoice is to the end customer (B2C), but Myntra collects the payment and
-// pays us later, so those orders sit on a "Myntra receivable" clearing account and stay open until its payout is
-// booked (myntra_settlement_lines, proved by a bank credit: docs/myntra-settlements.md). A Myntra order enters the ledger once Unicommerce has invoiced it.
+// and, for marketplace orders (Myntra, channel MYNTRAPPMP; Nykaa Fashion, NYKAA_FASHION; they live only in Unicommerce, list in
+// _shared/marketplaces.ts): the order, its sale invoice and its return invoices. A marketplace is not the customer: the invoice is to
+// the end customer (B2C), but the marketplace collects the payment and pays us later, so those orders sit on its own receivable
+// clearing account and stay open until its payout is booked (Myntra: myntra_settlement_lines, proved by a bank credit:
+// docs/myntra-settlements.md; Nykaa: no settlement import yet). A marketplace order enters the ledger once Unicommerce has invoiced it.
+// Myntra's orders are found with Unicommerce's order search, Nykaa's through their shipping packages (the order search fails on them:
+// _shared/marketplace-orders.ts).
 // then _shared/order-facts.ts turns that into facts and _shared/ledger.ts into entries.
 // The rules and their tests: docs/accounting-ledger.md.
 //
@@ -23,7 +26,7 @@
 // order can be shown to balance, but are never part of `exportable`.
 //
 // Actions (POST { action } with an admin user's JWT, or the x-cron-key header):
-//   order  — { order: "37613" } full facts, notes and entries for one order; a Myntra order by its Unicommerce
+//   order  — { order: "37613" } full facts, notes and entries for one order; a marketplace order by its Unicommerce
 //            order code, or by its invoice number once it is in the ledger
 //   report — { from?: "2026-10-01", limit?: 15, after?: cursor, only_issues?: true, budget_s?: 80 }
 //            orders updated since `from`. One page of `limit` orders, or with `budget_s` as many
@@ -56,7 +59,9 @@
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { buildFacts, buildMyntraFacts, istDate, returnedAfterSale, returnInvoiceRequest, type RawInputs } from '../_shared/order-facts.ts';
+import { buildFacts, buildMarketplaceFacts, istDate, returnedAfterSale, returnInvoiceRequest, type RawInputs } from '../_shared/order-facts.ts';
+import { MARKETPLACES, MARKETPLACE_IDS, marketplaceByChannel } from '../_shared/marketplaces.ts';
+import { listOrders } from '../_shared/marketplace-orders.ts';
 import { buildOrderLedger, type MyntraSettlement } from '../_shared/ledger.ts';
 import { settlementFacts, settlementFingerprint, type BankCredit, type SettlementLine } from '../_shared/myntra-settlement.ts';
 import { decideTick, ledgerRow } from '../_shared/ledger-store.ts';
@@ -105,20 +110,17 @@ serve(async (req) => {
 
 async function oneOrder(ctx: Ctx, name: string) {
   if (!name) return { error: 'order is required' };
-  // A Myntra order: its Unicommerce order code (a UUID), or its invoice number once the ledger knows it.
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(name);
-  if (uuid || /^I\d{4}RE\d+$/i.test(name)) {
+  // A marketplace order: its invoice number once the ledger knows it, or its Unicommerce order code (a Myntra code is a UUID, a
+  // Nykaa one NYK-...). A Shopify order is a plain number.
+  if (!/^\d+$/.test(name)) {
     let code = name;
-    if (!uuid) {
-      const { data } = await ctx.admin.from('ledger_orders').select('channel_ref').eq('order_name', name).eq('channel', 'myntra').maybeSingle();
-      if (!data?.channel_ref) return { error: `Myntra invoice ${name} is not in the ledger yet: pass the Unicommerce order code` };
-      code = String(data.channel_ref);
-    }
+    const { data } = await ctx.admin.from('ledger_orders').select('channel_ref').eq('order_name', name).in('channel', [...MARKETPLACE_IDS]).maybeSingle();
+    if (data?.channel_ref) code = String(data.channel_ref);
     const shared = await sharedInputs(ctx);
-    const mine = await processMyntra(ctx, [code], shared, true);
+    const mine = await processMarketplace(ctx, [code], shared, true);
     if (mine.held.length) return { error: mine.held[0].why };
     const [res] = mine.results;
-    return res ? { ...res, entries: res.ledger.entries } : { error: `Myntra order ${code} not found, or not invoiced yet` };
+    return res ? { ...res, entries: res.ledger.entries } : { error: `order ${code} not found in Unicommerce (pass a marketplace invoice number the ledger holds, or a Unicommerce order code), or not invoiced yet` };
   }
   const nodes = await shopifyOrders(ctx, `name:${name}`, 5);
   // Shopify's name search is loose ("37720" also finds "3-7720"): keep the exact order.
@@ -302,11 +304,12 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual', opts:
   const { data: prev } = await ctx.admin.from('ledger_runs').select('summary').eq('status', 'done').order('started_at', { ascending: false }).limit(1);
   const retry = heldKeys(prev?.[0]?.summary);
   const ids = new Set<number>();
-  const myntra = new Set<string>();
-  for (const k of retry) { if (typeof k === 'number') ids.add(k); else myntra.add(k.slice(2)); }
+  const market = new Set<string>();             // Unicommerce codes of marketplace orders (Myntra, Nykaa), queued as "M:<code>"
+  for (const k of retry) { if (typeof k === 'number') ids.add(k); else market.add(k.slice(2)); }
 
   let since = cutoff;
   let myntraError: string | null = null;
+  const marketErrors: Record<string, string> = {};   // a marketplace other than Myntra that could not be listed: recorded on the run
   let skippedOpen = 0;
   const rereadMs = kind === 'incremental' && opts.gateOpen
     ? parseRereadHours(await setting(ctx.admin, 'ledger_open_reread_hours', String(DEFAULT_OPEN_REREAD_HOURS)))
@@ -327,24 +330,34 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual', opts:
       const names = [...paid.keys()];
       for (let i = 0; i < names.length; i += 100) {
         const { data: held } = await ctx.admin.from('ledger_orders').select('order_name, channel_ref, facts').eq('channel', 'myntra').in('order_name', names.slice(i, i + 100));
-        for (const r of held ?? []) if (r.channel_ref && settlementFingerprint(r.facts?.myntraSettlements) !== settlementFingerprint(paid.get(String(r.order_name)))) myntra.add(String(r.channel_ref));
+        for (const r of held ?? []) if (r.channel_ref && settlementFingerprint(r.facts?.myntraSettlements) !== settlementFingerprint(paid.get(String(r.order_name)))) market.add(String(r.channel_ref));
       }
       const { data: booked } = await ctx.admin.from('ledger_orders').select('order_name, channel_ref').eq('channel', 'myntra').not('facts->myntraSettlements', 'is', null);
-      for (const r of booked ?? []) if (r.channel_ref && !paid.has(String(r.order_name))) myntra.add(String(r.channel_ref));
+      for (const r of booked ?? []) if (r.channel_ref && !paid.has(String(r.order_name))) market.add(String(r.channel_ref));
     } catch (err) { myntraError = myntraError ?? (err instanceof Error ? err.message : String(err)); }
-    // Myntra orders: a full run reads every one since Myntra went live in Unicommerce; an incremental run those changed since the last run.
-    const myntraFrom = await setting(ctx.admin, 'myntra_ledger_from', '2026-09-20');
-    // A Unicommerce problem finding Myntra orders must not stop the Shopify orders: it is recorded on the run instead.
-    let listedMyntra: Array<{ code: string; updatedAt: number }> = [];
-    try {
-      listedMyntra = await myntraCodes(ctx, kind === 'full' || since < myntraFrom ? myntraFrom : since, kind === 'full' ? 'CREATED' : 'UPDATED');
-    } catch (err) { myntraError = err instanceof Error ? err.message : String(err); }
+    // Marketplace orders: a full run reads every one since the marketplace went live in Unicommerce; an incremental run those changed
+    // since the last run. A Unicommerce problem finding one marketplace's orders must not stop the Shopify orders or the other
+    // marketplaces: it is recorded on the run instead (Myntra's as myntra_error, as before; the others in marketplace_errors).
+    const listedMarket: Array<{ code: string; updatedAt: number }> = [];
+    for (const mp of MARKETPLACES) {
+      const from = await setting(ctx.admin, mp.ledgerFromKey, mp.ledgerFromDefault);
+      const start = kind === 'full' || since < from ? from : since;
+      try {
+        const found = await listOrders((path, body) => ucPost(ctx.admin, path, body), mp, {
+          fromMs: Date.parse(`${start}T00:00:00+05:30`), dateType: kind === 'full' ? 'CREATED' : 'UPDATED',
+        });
+        listedMarket.push(...found.map(o => ({ code: o.code, updatedAt: o.updated })));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (mp.id === 'myntra') myntraError = message; else marketErrors[mp.id] = message.slice(0, 300);
+      }
+    }
     // Every order that is still open, needs attention or waits for an invoice is read again, because those change without Shopify
     // noticing (a waiting order is looked at every run: its invoice may exist now). Open ones that were read recently and that their
     // source has not updated since are left out of a scheduled run (planReads).
     const { data: open } = await ctx.admin.from('ledger_orders').select('order_id, channel, channel_ref, status, computed_at').in('status', ['open', 'attention', 'waiting_invoice']);
     const plan = planReads({
-      now: Date.now(), rereadMs, listedShopify, listedMyntra,
+      now: Date.now(), rereadMs, listedShopify, listedMarket,
       stored: (open ?? []).map(r => ({
         orderId: r.order_id != null ? Number(r.order_id) : null,
         channel: String(r.channel), channelRef: r.channel_ref ? String(r.channel_ref) : null,
@@ -352,11 +365,11 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual', opts:
       })),
     });
     for (const id of plan.shopify) ids.add(id);
-    for (const c of plan.myntra) myntra.add(c);
+    for (const c of plan.market) market.add(c);
     skippedOpen = plan.skippedOpen;
   }
-  const queue: Array<number | string> = [...ids, ...[...myntra].map(c => `M:${c}`)];
-  const { data, error } = await ctx.admin.from('ledger_runs').insert({ kind, status: 'running', queue, total: queue.length, summary: { since, missing: [], held: [], retried: retry.length, ...(rereadMs > 0 ? { reread_hours: rereadMs / 3_600_000, skipped_open: skippedOpen } : {}), ...(myntraError ? { myntra_error: myntraError.slice(0, 300) } : {}) } }).select('*').single();
+  const queue: Array<number | string> = [...ids, ...[...market].map(c => `M:${c}`)];
+  const { data, error } = await ctx.admin.from('ledger_runs').insert({ kind, status: 'running', queue, total: queue.length, summary: { since, missing: [], held: [], retried: retry.length, ...(rereadMs > 0 ? { reread_hours: rereadMs / 3_600_000, skipped_open: skippedOpen } : {}), ...(myntraError ? { myntra_error: myntraError.slice(0, 300) } : {}), ...(Object.keys(marketErrors).length ? { marketplace_errors: marketErrors } : {}) } }).select('*').single();
   if (error) throw new Error(`could not start a run: ${error.message}`);
   return data;
 }
@@ -368,7 +381,7 @@ async function startRun(ctx: Ctx, kind: 'full' | 'incremental' | 'manual', opts:
 // (`sync`) is not resumable: it fails at once and says why, as it always did.
 async function advance(ctx: Ctx, run: any, budget: number, opts: { resumable?: boolean } = {}) {
   const started = Date.now();
-  const queue: Array<number | string> = run.queue ?? [];       // Shopify order ids, and "M:<code>" for Myntra orders
+  const queue: Array<number | string> = run.queue ?? [];       // Shopify order ids, and "M:<code>" for marketplace orders (Myntra, Nykaa)
   const missing: number[] = run.summary?.missing ?? [];
   // Orders left as they were because Unicommerce or Velocity could not be reached; the next run tries them again.
   const held: Held[] = run.summary?.held ?? [];
@@ -379,7 +392,7 @@ async function advance(ctx: Ctx, run: any, budget: number, opts: { resumable?: b
     while (pos < run.total && Date.now() - started < budget) {
       const chunk = queue.slice(pos, pos + CHUNK);
       const ids = chunk.filter((i): i is number => typeof i === 'number');
-      const myntraChunk = chunk.filter((i): i is string => typeof i === 'string' && i.startsWith('M:')).map(i => i.slice(2));
+      const marketChunk = chunk.filter((i): i is string => typeof i === 'string' && i.startsWith('M:')).map(i => i.slice(2));
       const rows: any[] = [];
       const toClear: string[] = [];
       if (ids.length) {
@@ -390,18 +403,18 @@ async function advance(ctx: Ctx, run: any, budget: number, opts: { resumable?: b
         addHeld(part.held);
         rows.push(...part.save.map(r => ledgerRow(r, shared.cutoff)));
       }
-      if (myntraChunk.length) {
-        const mine = await processMyntra(ctx, myntraChunk, shared);
+      if (marketChunk.length) {
+        const mine = await processMarketplace(ctx, marketChunk, shared);
         addHeld(mine.held);
         rows.push(...mine.results.map(r => ledgerRow(r, shared.cutoff)));
         toClear.push(...mine.cleared);
       }
       const { error } = rows.length ? await ctx.admin.rpc('ledger_save_orders', { p_orders: rows }) : { error: null };
       if (error) throw new Error(`saving the ledger: ${error.message}`);
-      // A Myntra order waits under its Unicommerce order code and is saved under its invoice number once invoiced (or dropped if
+      // A marketplace order waits under its Unicommerce order code and is saved under its invoice number once invoiced (or dropped if
       // cancelled first): remove the waiting row. Only rows with this status and name, after the real row is saved.
       if (toClear.length) {
-        const { error: delErr } = await ctx.admin.from('ledger_orders').delete().eq('channel', 'myntra').eq('status', 'waiting_invoice').in('order_name', toClear);
+        const { error: delErr } = await ctx.admin.from('ledger_orders').delete().in('channel', [...MARKETPLACE_IDS]).eq('status', 'waiting_invoice').in('order_name', toClear);
         if (delErr) throw new Error(`clearing waiting orders: ${delErr.message}`);
         toClear.length = 0;
       }
@@ -560,38 +573,13 @@ async function process(ctx: Ctx, orders: any[], shared?: Shared) {
   return out;
 }
 
-// ── Myntra (Unicommerce channel MYNTRAPPMP) ───────────────────────────────────────────────────
+// ── Marketplaces (Myntra, Nykaa Fashion: Unicommerce channels MYNTRAPPMP, NYKAA_FASHION) ──────────────────────────
+// Their orders are listed by listOrders (_shared/marketplace-orders.ts) in startRun.
 
-// The Unicommerce codes of Myntra orders created (or, for an incremental run, changed) since a date. Unicommerce's order
-// search takes at most 31 days at a time, and pages of 500.
-// Each code comes with the time Unicommerce says the order was last updated (ms; one that cannot be read counts as "now",
-// so the order is read rather than skipped).
-async function myntraCodes(ctx: Ctx, fromDate: string, dateType: 'CREATED' | 'UPDATED'): Promise<Array<{ code: string; updatedAt: number }>> {
-  const out = new Map<string, number>();
-  const end = Date.now();
-  const WINDOW = 30 * 86_400_000;
-  for (let start = Date.parse(`${fromDate}T00:00:00+05:30`); start < end; start += WINDOW) {
-    const to = Math.min(start + WINDOW, end);
-    for (let displayStart = 0; ; displayStart += 500) {
-      const r = await ucPost(ctx.admin, '/services/rest/v1/oms/saleOrder/search', {
-        channel: 'MYNTRAPPMP', dateType, fromDate: new Date(start).toISOString(), toDate: new Date(to).toISOString(),
-        searchOptions: { displayLength: 500, displayStart },
-      });
-      if (!r?.successful) throw new Error(`Unicommerce Myntra order search failed: ${ucErrorText(r)}`);
-      for (const e of r.elements ?? []) {
-        const t = Number(e.updated);
-        out.set(String(e.code), Math.max(out.get(String(e.code)) ?? 0, Number.isFinite(t) && t > 0 ? t : Date.now()));
-      }
-      if ((r.elements ?? []).length < 500) break;
-    }
-  }
-  return [...out].map(([code, updatedAt]) => ({ code, updatedAt }));
-}
-
-// Myntra orders → ledger results. An order Unicommerce has not invoiced yet is left out (it is not a sale yet).
-// With `keepAll` (the single-order action) a result is returned even for a skipped order. An order Unicommerce
-// could not be asked about comes back in `held`, to be left as it was.
-async function processMyntra(ctx: Ctx, codes: string[], shared: Shared, keepAll = false) {
+// Marketplace orders → ledger results, each built for the marketplace Unicommerce says it belongs to. An order Unicommerce has not
+// invoiced yet is left out (it is not a sale yet). With `keepAll` (the single-order action) a result is returned even for a skipped
+// order. An order Unicommerce could not be asked about comes back in `held`, to be left as it was.
+async function processMarketplace(ctx: Ctx, codes: string[], shared: Shared, keepAll = false) {
   const results: Array<{ order: string; orderId: number | null; facts: any; notes: string[]; skip?: string; ledger: ReturnType<typeof buildOrderLedger> }> = [];
   const held: Held[] = [];
   // Codes that were read and are not waiting for an invoice (any more): a waiting row stored under the order code is deleted by advance().
@@ -605,8 +593,11 @@ async function processMyntra(ctx: Ctx, codes: string[], shared: Shared, keepAll 
       continue;
     }
     if (!uc?.order) continue;
-    const built = buildMyntraFacts({ sellerState: shared.sellerState, today: shared.today, bookFrom: shared.cutoff, uc });
-    const paid = shared.myntra.get(built.facts.order);          // Myntra's payouts for this order, proved by the bank (an order not invoiced yet has none)
+    const mp = marketplaceByChannel(uc.order.channel);
+    if (!mp) continue;                                          // a Shopify (or other) order code: not a marketplace order
+    const built = buildMarketplaceFacts({ channel: mp.id, sellerState: shared.sellerState, today: shared.today, bookFrom: shared.cutoff, uc });
+    // Myntra's payouts for this order, proved by the bank (an order not invoiced yet has none). Nykaa's settlements are not imported yet.
+    const paid = mp.id === 'myntra' ? shared.myntra.get(built.facts.order) : undefined;
     if (paid) built.facts.myntraSettlements = paid;
     if (!built.facts.waiting) cleared.push(code);
     if (built.ignore && !keepAll) continue;
@@ -635,7 +626,7 @@ async function shopifyOrders(ctx: Ctx, q: string, first: number, after: string |
 
 // The order with its sale and return invoices. Throws Unreachable when Unicommerce does not answer; an answer of
 // "no such order" (INVALID_SALE_ORDER_CODE, every order from before 29 Sep) is a null, as before.
-async function unicommerce(ctx: Ctx, orderId: number | string, myntra = false): Promise<RawInputs['uc']> {
+async function unicommerce(ctx: Ctx, orderId: number | string, marketplace = false): Promise<RawInputs['uc']> {
   const call = async (path: string, body: unknown) => {
     const r = ctx.sim === 'unicommerce' ? { successful: false, errors: [{ description: 'HTTP 503: simulated outage' }] } : await ucPost(ctx.admin, path, body);
     const down = ucUnreachable(r);
@@ -645,9 +636,9 @@ async function unicommerce(ctx: Ctx, orderId: number | string, myntra = false): 
   const so = await call('/services/rest/v1/oms/saleorder/get', { code: String(orderId) });
   if (!so?.successful || !so.saleOrderDTO) return null;
   const order = so.saleOrderDTO;
-  // A cancelled order has no invoices to read, except a Myntra order Unicommerce cancelled after a customer return was received:
-  // that one was sold and returned (buildMyntraFacts), so its sale and return invoices are read like any other order's.
-  if (order.status === 'CANCELLED' && !(myntra && returnedAfterSale(order))) return { order, returnInvoices: {} };
+  // A cancelled order has no invoices to read, except a marketplace order Unicommerce cancelled after a customer return was received:
+  // that one was sold and returned (buildMarketplaceFacts), so its sale and return invoices are read like any other order's.
+  if (order.status === 'CANCELLED' && !(marketplace && returnedAfterSale(order))) return { order, returnInvoices: {} };
   const pkg: string | undefined = (order.shippingPackages ?? [])[0]?.code;
   const out: NonNullable<RawInputs['uc']> = { order, returnInvoices: {} };
   if (!pkg) return out;
