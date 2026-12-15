@@ -42,7 +42,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { CORS, cronKeyValid, json, requireAdmin, setting } from '../_shared/shopify-admin.ts';
-import { completeReturn, ucErrorText, ucPost } from '../_shared/unicommerce.ts';
+import { completeReturn, ORDERS_PER_CALL, readSaleOrders, ucErrorText, ucPost } from '../_shared/unicommerce.ts';
 import { linesFromOrder } from '../_shared/channel-velocity.ts';
 import { marketplaceByChannel } from '../_shared/marketplaces.ts';
 import {
@@ -235,12 +235,17 @@ async function sweep(admin: SupabaseClient, opts: { act: boolean; record: boolea
     }
 
     let attempted = 0;
-    for (let k = 0; k < codes.length; k++) {
+    for (let k = 0; k < codes.length;) {
       if (Date.now() - startedAt > READ_BUDGET_MS) break;
-      const code = codes[(cursor + k) % codes.length];
-      let so: any;
-      try { so = await readOrder(admin, code); }
-      catch (err) { out.unreadable.push(err instanceof Error ? err.message : String(err)); out.looked_at++; continue; }
+      // The orders are read ORDERS_PER_CALL at a time (one Supabase API request, trimmed answers), then handled one by one as before.
+      const chunk: string[] = [];
+      for (let j = k; j < codes.length && chunk.length < ORDERS_PER_CALL; j++) chunk.push(codes[(cursor + j) % codes.length]);
+      k += chunk.length;
+      const reads = await readSaleOrders(admin, chunk);
+      for (const code of chunk) {
+      const read = reads.get(code);
+      if (!read || !('so' in read)) { out.unreadable.push(`Unicommerce order ${code}: ${read && 'error' in read ? read.error : 'not read'}`); out.looked_at++; continue; }
+      const so: any = read.so;
       out.looked_at++;
 
       const reading = readReturns(so);
@@ -275,6 +280,7 @@ async function sweep(admin: SupabaseClient, opts: { act: boolean; record: boolea
         if (res.status === 'received') out.received.push(ret.code);
         else if (res.status === 'failed' || res.status === 'attention') out.failed.push(`${ret.code}: ${res.detail}`);
         else if (res.status === 'unverified') out.unverified.push(`${ret.code}: ${res.detail}`);
+      }
       }
     }
 
