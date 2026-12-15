@@ -58,6 +58,13 @@ async function getAccessToken(admin: SupabaseClient, forceRenew = false): Promis
   return tok.access_token;
 }
 
+// The token's expiry is only checked once every TOKEN_RECHECK_MS, not before every call: getAccessToken renews it
+// EXPIRY_MARGIN_MS (10 minutes) before it expires and public.uc_post reads the token from the table itself, so a check
+// before each call only added one Supabase API request per Unicommerce call (about 22,000 a day on 15 Dec 2026, a third of
+// the API gateway log lines on the free plan). A 401 still forces a renewal at once.
+export const TOKEN_RECHECK_MS = 5 * 60 * 1000;
+let tokenCheckedAt = 0;
+
 // POST to the Uniware REST API. Retries once with a renewed token on 401.
 // Network failures throw; API-level failures come back as { successful: false }.
 //
@@ -76,10 +83,14 @@ export async function ucPost(admin: SupabaseClient, path: string, body: unknown)
     try { parsed = JSON.parse(text); } catch { /* not JSON */ }
     return { status: Number(data?.status), data: parsed, text };
   };
-  await getAccessToken(admin);
+  if (Date.now() - tokenCheckedAt > TOKEN_RECHECK_MS) {
+    await getAccessToken(admin);
+    tokenCheckedAt = Date.now();
+  }
   let r = await call();
   if (r.status === 401) {
     await getAccessToken(admin, true);
+    tokenCheckedAt = Date.now();
     r = await call();
   }
   if (r.status >= 400 && r.data?.successful === undefined) {

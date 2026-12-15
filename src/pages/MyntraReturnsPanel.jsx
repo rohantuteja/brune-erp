@@ -144,7 +144,7 @@ function OpenReturnsList({ rows, ledger, error, loading, openPieces, filter, onF
 
   if (error) return <div className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">The list of returns on their way could not be read ({error}). Try Reload; the returns run fills the list in every 30 minutes.</div>;
   if (!rows.length) {
-    return <div className="text-xs text-stone-500 py-3">{loading ? 'Loading…' : openPieces ? `${openPieces} pieces have a return open. The list fills in at the next returns run (every 30 minutes); reload then.` : 'No Myntra return is on its way.'}</div>;
+    return <div className="text-xs text-stone-500 py-3">{loading ? 'Loading…' : openPieces ? `${openPieces} pieces have a return open. The list fills in at the next returns run (every hour); reload then.` : 'No Myntra return is on its way.'}</div>;
   }
   return (
     <div className="space-y-2">

@@ -4,7 +4,7 @@
 // app_settings.myntra_velocity_last_run ({ at, ok, channels: { myntra: { ok, error? }, nykaa: {...} }, error? }).
 import { MARKETPLACES } from './marketplaces.js';
 
-export const SYNC_STALE_MS = 3 * 3_600_000;              // the job runs every 30 minutes: three hours without a good run is a problem
+export const SYNC_STALE_MS = 3 * 3_600_000;              // the job runs every hour (every 30 minutes until 15 Dec 2026): three hours without a good run is a problem
 export const MYNTRA_SYNC_STALE_MS = SYNC_STALE_MS;
 
 const two = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
