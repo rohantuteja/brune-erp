@@ -12,3 +12,6 @@ dist-ssr
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Myntra Ads snapshot extension: its config.js holds the ERP ingest key
+/tools/myntra-ads-snapshot/config.js

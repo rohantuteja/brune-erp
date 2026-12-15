@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Brune Myntra Ads snapshot",
+  "version": "1.0.0",
+  "description": "Every 10 minutes reads the live spend of each Myntra Ads campaign and ad group from the signed-in portal and sends it to the Brune ERP.",
+  "permissions": ["alarms", "scripting", "storage"],
+  "host_permissions": [
+    "https://advertising.myntra.com/*",
+    "https://spectrum-advertising-api.myntra.com/*",
+    "https://nexhqmdplnxqypjydslg.supabase.co/*"
+  ],
+  "background": { "service_worker": "background.js" }
+}
