@@ -139,7 +139,7 @@ export function searchWindows(fromMs: number, toMs: number): Array<[number, numb
 }
 
 // ── Marketplaces listed through their packages (Nykaa) ──────────────────────────────────────────
-// Every package of the channel would be read again every 30 minutes, and each Unicommerce answer counts as Supabase egress, so after
+// Every package of the channel would be read again on every run, and each Unicommerce answer counts as Supabase egress, so after
 // the first run only the packages updated since the last good run are listed (with an hour's margin), and the orders already stored
 // are added from the database: ordersToFetch then finds the new ones, the changed ones and the young ones due a re-read, as it does
 // for Myntra's full search.

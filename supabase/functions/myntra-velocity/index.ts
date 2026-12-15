@@ -15,7 +15,7 @@
 //
 // Every Unicommerce call goes through public.uc_post (ucPost), never straight from here. This function only READS Unicommerce.
 //
-// Schedule: 7 and 37 minutes past every hour (pg_cron, migration 038, header x-cron-key matching private_secrets.erp_stock_cron_key).
+// Schedule: 7 minutes past every hour (pg_cron, migration 038; 7 and 37 until migration 057 on 15 Dec 2026, header x-cron-key matching private_secrets.erp_stock_cron_key).
 //
 // Actions (POST { action } with the cron key, or with an admin user's JWT):
 //   sync     — the scheduled run; { days? } widens the search (up to 120) for a backfill

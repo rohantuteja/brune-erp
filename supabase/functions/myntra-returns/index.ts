@@ -27,7 +27,7 @@
 // Dry mode: until app_settings.myntra_returns_mode is "live" a run only READS Unicommerce and reports what it would do.
 // app_settings.myntra_returns_limit caps the returns one live run receives (default 1: first live run, check it, then raise).
 //
-// Schedule: 17 and 47 minutes past every hour (pg_cron, migration 039, header x-cron-key matching private_secrets.erp_stock_cron_key).
+// Schedule: 17 minutes past every hour (pg_cron, migration 039; 17 and 47 until migration 057 on 15 Dec 2026, header x-cron-key matching private_secrets.erp_stock_cron_key).
 //
 // Actions (POST { action }; admin user's JWT, or for the ones marked * the x-cron-key header too):
 //   status *      — mode, limit, counts per status, open returns by where they are, the last run, rows needing a person

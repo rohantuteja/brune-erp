@@ -29,7 +29,7 @@ when Myntra's status reached Unicommerce, not a per-parcel scan.
 
 ## What the job does
 
-Every 30 minutes (17 and 47 past the hour):
+Every hour, 17 minutes past (every 30 minutes, at 17 and 47 past, until 15 Dec 2026; migration 057 changed it to save Supabase egress and log ingestion):
 
 1. Takes the Myntra orders with a return open (`myntra_order_lines.return_state = 'expected'`, kept by `myntra-velocity`).
 2. Reads each from Unicommerce (`oms/saleorder/get`, through `uc_post`), rotating through them when there are more than fit in 85 s.
