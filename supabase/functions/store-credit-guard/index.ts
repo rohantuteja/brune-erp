@@ -26,7 +26,7 @@
 // 'would_reverse' rows. The `reverse` admin action is an explicit instruction and
 // always acts.
 //
-// Schedule: every 2 minutes (pg_cron, migration 016, header x-cron-key matching
+// Schedule: hourly at 23 past (pg_cron, migration 016; every 2 minutes until migration 060 on 15 Dec 2026, header x-cron-key matching
 // private_secrets.erp_stock_cron_key) over the last 48 hours of refunds.
 //
 // Admin actions (POST { action } with an admin user's JWT, or with the x-cron-key header):

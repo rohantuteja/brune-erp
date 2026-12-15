@@ -65,6 +65,13 @@ async function getAccessToken(admin: SupabaseClient, forceRenew = false): Promis
 export const TOKEN_RECHECK_MS = 5 * 60 * 1000;
 let tokenCheckedAt = 0;
 
+async function ensureToken(admin: SupabaseClient, force = false): Promise<void> {
+  if (force || Date.now() - tokenCheckedAt > TOKEN_RECHECK_MS) {
+    await getAccessToken(admin, force);
+    tokenCheckedAt = Date.now();
+  }
+}
+
 // POST to the Uniware REST API. Retries once with a renewed token on 401.
 // Network failures throw; API-level failures come back as { successful: false }.
 //
@@ -83,14 +90,10 @@ export async function ucPost(admin: SupabaseClient, path: string, body: unknown)
     try { parsed = JSON.parse(text); } catch { /* not JSON */ }
     return { status: Number(data?.status), data: parsed, text };
   };
-  if (Date.now() - tokenCheckedAt > TOKEN_RECHECK_MS) {
-    await getAccessToken(admin);
-    tokenCheckedAt = Date.now();
-  }
+  await ensureToken(admin);
   let r = await call();
   if (r.status === 401) {
-    await getAccessToken(admin, true);
-    tokenCheckedAt = Date.now();
+    await ensureToken(admin, true);
     r = await call();
   }
   if (r.status >= 400 && r.data?.successful === undefined) {
@@ -105,6 +108,67 @@ export async function ucPost(admin: SupabaseClient, path: string, body: unknown)
 export function ucErrorText(data: any): string {
   const errs = (data?.errors ?? []).map((e: any) => e.description || e.message).filter(Boolean);
   return errs.join('; ') || 'Unicommerce rejected the request';
+}
+
+// ── Reading many sale orders at once ────────────────────────────────────────────────────────────────────────────────
+// public.uc_orders_get (migration 059) reads up to ORDERS_PER_CALL orders in ONE Supabase API request, from the database's whitelisted
+// address like uc_post, and sends back only the fields the ERP uses (public.uc_trim_sale_order). Reading them one by one cost one API
+// request and one whole Unicommerce answer (about 6 KB) per order: a returns sweep of 200 orders was 200 requests and 1.3 MB, and is
+// now about 20 requests and 0.15 MB (Supabase free plan: log ingestion and egress, 15 Dec 2026).
+export const ORDERS_PER_CALL = 10;
+export type SaleOrderRead = { so: any } | { error: string };
+
+// One order the old way (a whole Unicommerce answer through uc_post): the fallback when the batch call itself fails.
+async function readOneSaleOrder(admin: SupabaseClient, code: string): Promise<SaleOrderRead> {
+  try {
+    const r = await ucPost(admin, '/services/rest/v1/oms/saleorder/get', { code });
+    return r?.successful && r.saleOrderDTO ? { so: r.saleOrderDTO } : { error: ucErrorText(r) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// Reads the sale orders with these codes. Every code gets an answer: { so } (the order, trimmed to the fields the ERP reads) or
+// { error } (what Unicommerce or the call said). Never throws: a problem with one order, or with the batch call, only shows in the
+// answers, so a job goes on with the rest. The token is checked like ucPost does; a 401 renews it once and asks again.
+export async function readSaleOrders(admin: SupabaseClient, codes: string[]): Promise<Map<string, SaleOrderRead>> {
+  const out = new Map<string, SaleOrderRead>();
+  let todo = [...new Set(codes.map(String))];
+  let renewed = false;
+  const maxRounds = Math.ceil(todo.length / ORDERS_PER_CALL) * 3 + 3;
+  for (let round = 0; todo.length && round < maxRounds; round++) {
+    const slice = todo.slice(0, ORDERS_PER_CALL);
+    todo = todo.slice(ORDERS_PER_CALL);
+    try { await ensureToken(admin); }
+    catch (err) { for (const code of slice) out.set(code, { error: err instanceof Error ? err.message : String(err) }); continue; }
+
+    const { data, error } = await admin.rpc('uc_orders_get', { p_codes: slice });
+    if (error || !Array.isArray(data?.orders)) {
+      for (const code of slice) out.set(code, await readOneSaleOrder(admin, code));
+      continue;
+    }
+    const again: string[] = [];
+    const slow: string[] = [];
+    for (const o of data.orders) {
+      const code = String(o?.code);
+      if (o?.ok) out.set(code, { so: o.order });
+      else if (o?.status === 401 && !renewed) again.push(code);
+      else if (o?.status === 0) slow.push(code); // the call failed or timed out inside the database (3 s limit there)
+      else out.set(code, { error: ucErrorText({ errors: o?.errors }) });
+    }
+    // A slow Unicommerce answer gets one more try the one-by-one way (7 s limit), as before batching, so it is not skipped for a whole run.
+    for (const code of slow) out.set(code, await readOneSaleOrder(admin, code));
+    if (again.length) {
+      renewed = true;
+      try { await ensureToken(admin, true); }
+      catch (err) { for (const code of again.splice(0)) out.set(code, { error: err instanceof Error ? err.message : String(err) }); }
+    }
+    const pending = (Array.isArray(data.pending) ? data.pending : []).map(String);
+    for (const code of slice) if (!out.has(code) && !again.includes(code) && !pending.includes(code)) out.set(code, { error: 'no answer from Unicommerce' });
+    todo = [...again, ...pending, ...todo];
+  }
+  for (const code of todo) if (!out.has(code)) out.set(code, { error: 'not read in time' });
+  return out;
 }
 
 // Whether a SKU exists in the Unicommerce catalog. (The inventory snapshot API

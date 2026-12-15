@@ -28,7 +28,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { CORS, cronKeyValid, json, requireAdmin } from '../_shared/shopify-admin.ts';
-import { ucErrorText, ucPost } from '../_shared/unicommerce.ts';
+import { ORDERS_PER_CALL, readSaleOrders, ucPost } from '../_shared/unicommerce.ts';
 import { MARKETPLACES, type Marketplace, type MarketplaceId } from '../_shared/marketplaces.ts';
 import { listOrders } from '../_shared/marketplace-orders.ts';
 import {
@@ -122,22 +122,28 @@ async function syncChannel(admin: SupabaseClient, mp: Marketplace, fromMs: numbe
     let read = 0, lines = 0;
     const failed: string[] = [];
     const skipped: string[] = [];
-    for (const code of todo.slice(0, MAX_FETCH)) {
+    // The orders are read ORDERS_PER_CALL at a time (one Supabase API request, trimmed answers) and each group's pieces are saved with one
+    // upsert, instead of one request to read and one to save per order (Supabase free plan: log ingestion and egress, 15 Dec 2026).
+    const queue = todo.slice(0, MAX_FETCH);
+    for (let i = 0; i < queue.length; i += ORDERS_PER_CALL) {
       if (Date.now() > deadline) break;
-      let so: any;
-      try { so = await ucPost(admin, '/services/rest/v1/oms/saleorder/get', { code }); }
-      catch (err) { so = { successful: false, errors: [{ description: err instanceof Error ? err.message : String(err) }] }; }
-      if (!so?.successful || !so.saleOrderDTO) { failed.push(`${code}: ${ucErrorText(so)}`); continue; }
-
-      const parsed = linesFromOrder(so.saleOrderDTO, mp.id);
-      skipped.push(...parsed.skipped);
-      if (parsed.lines.length) {
-        const now = new Date().toISOString();
-        const { error } = await admin.from('myntra_order_lines').upsert(parsed.lines.map(l => ({ ...l, synced_at: now })), { onConflict: 'item_code' });
-        if (error) throw new Error(`could not save the pieces of ${code}: ${error.message}`);
+      const chunk = queue.slice(i, i + ORDERS_PER_CALL);
+      const reads = await readSaleOrders(admin, chunk);
+      const rows: any[] = [];
+      for (const code of chunk) {
+        const got = reads.get(code);
+        if (!got || !('so' in got)) { failed.push(`${code}: ${got && 'error' in got ? got.error : 'not read'}`); continue; }
+        const parsed = linesFromOrder(got.so, mp.id);
+        skipped.push(...parsed.skipped);
+        rows.push(...parsed.lines);
+        read++;
+        lines += parsed.lines.length;
       }
-      read++;
-      lines += parsed.lines.length;
+      if (rows.length) {
+        const now = new Date().toISOString();
+        const { error } = await admin.from('myntra_order_lines').upsert(rows.map(l => ({ ...l, synced_at: now })), { onConflict: 'item_code' });
+        if (error) throw new Error(`could not save the pieces of ${chunk.join(', ')}: ${error.message}`);
+      }
     }
     // The next listing of a package-listed channel starts from this run only if this run read everything it found to read: an order
     // left for later (out of time, more than MAX_FETCH, a failed read) must still be in the next run's list.
