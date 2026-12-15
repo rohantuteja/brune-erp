@@ -76,8 +76,11 @@ What was set up on the PC on 15 Dec 2026 (account `Brune`, a local account with 
 - The Myntra Ads endpoints are internal to the portal and can change without notice; if the runs turn `ok = false` with an "unexpected ... answer"
   note, the portal changed and `collect()` in `background.js` needs updating.
 
-## Left over
-- Edge function `myntra-ads-snapshot` (the first version of the receiver) is still deployed to the project but nothing calls it any more; it can be
-  deleted (it is not in this repository).
-- Tests: `node --test tools/myntra-ads-snapshot/background.test.mjs` (queue logic against a fake Chrome); the portal read and the database function
+## History
+- The first version of the receiver was an edge function `myntra-ads-snapshot` (header `x-ingest-key`, 15 Dec 2026). It was replaced the same day by
+  the database function `myntra_ads_ingest` (no function logs) and **deleted from the project on 15 Dec 2026** (it was never in this repository).
+  If a receiver is ever needed as an edge function again, call `myntra_ads_ingest` from it rather than rewriting the inserts.
+
+## Tests
+- `node --test tools/myntra-ads-snapshot/background.test.mjs` (queue logic against a fake Chrome); the portal read and the database function
   were tested live on 15 Dec 2026.
