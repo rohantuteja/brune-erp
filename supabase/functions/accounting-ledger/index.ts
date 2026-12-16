@@ -66,7 +66,7 @@ import { buildOrderLedger, type MyntraSettlement } from '../_shared/ledger.ts';
 import { settlementFacts, settlementFingerprint, type BankCredit, type SettlementLine } from '../_shared/myntra-settlement.ts';
 import { decideTick, ledgerRow } from '../_shared/ledger-store.ts';
 import { DEFAULT_OPEN_REREAD_HOURS, parseRereadHours, planReads, resumeDecision } from '../_shared/ledger-queue.ts';
-import { ucErrorText, ucPost } from '../_shared/unicommerce.ts';
+import { readSaleOrders, type SaleOrderRead, ucErrorText, ucPost } from '../_shared/unicommerce.ts';
 import { CORS, type Ctx as BaseCtx, cronKeyValid, gql, json, loadCtx, requireAdmin, secrets, setting, sleep } from '../_shared/shopify-admin.ts';
 import { Unreachable, type Held, type VelocityRec, heldKeys, lookupVelocity, partitionHeld, ucUnreachable } from '../_shared/upstream.ts';
 
@@ -533,9 +533,10 @@ async function process(ctx: Ctx, orders: any[], shared?: Shared) {
   // An order Unicommerce cannot be asked about is held back, not read as "Unicommerce has nothing".
   const ucBy = new Map<number, RawInputs['uc']>();
   const ucDown = new Map<number, string>();
+  const read = await preread(ctx, ids.map(String));
   for (const o of orders) {
     const id = Number(o.legacyResourceId);
-    try { ucBy.set(id, await unicommerce(ctx, id)); }
+    try { ucBy.set(id, await unicommerce(ctx, id, false, read)); }
     catch (err) { if (err instanceof Unreachable) ucDown.set(id, err.message); else throw err; }
   }
 
@@ -584,9 +585,10 @@ async function processMarketplace(ctx: Ctx, codes: string[], shared: Shared, kee
   const held: Held[] = [];
   // Codes that were read and are not waiting for an invoice (any more): a waiting row stored under the order code is deleted by advance().
   const cleared: string[] = [];
+  const read = await preread(ctx, codes);
   for (const code of codes) {
     let uc: RawInputs['uc'];
-    try { uc = await unicommerce(ctx, code, true); }
+    try { uc = await unicommerce(ctx, code, true, read); }
     catch (err) {
       if (!(err instanceof Unreachable)) throw err;
       held.push({ key: `M:${code}`, order: code, why: err.message });
@@ -624,18 +626,32 @@ async function shopifyOrders(ctx: Ctx, q: string, first: number, after: string |
   return { nodes: conn.nodes as any[], hasNext: !!conn.pageInfo.hasNextPage, cursor: conn.pageInfo.endCursor as string | null };
 }
 
+// The sale orders of a batch, read 10 to a request (readSaleOrders): one request and one whole Unicommerce answer per order was
+// most of what a refresh cost in API log lines (Supabase free plan, 16 Dec 2026). Nothing is read ahead when a test simulates
+// Unicommerce being down.
+async function preread(ctx: Ctx, codes: string[]): Promise<Map<string, SaleOrderRead>> {
+  return ctx.sim === 'unicommerce' || !codes.length ? new Map() : await readSaleOrders(ctx.admin, codes);
+}
+
 // The order with its sale and return invoices. Throws Unreachable when Unicommerce does not answer; an answer of
 // "no such order" (INVALID_SALE_ORDER_CODE, every order from before 29 Sep) is a null, as before.
-async function unicommerce(ctx: Ctx, orderId: number | string, marketplace = false): Promise<RawInputs['uc']> {
+async function unicommerce(ctx: Ctx, orderId: number | string, marketplace = false, read?: Map<string, SaleOrderRead>): Promise<RawInputs['uc']> {
   const call = async (path: string, body: unknown) => {
     const r = ctx.sim === 'unicommerce' ? { successful: false, errors: [{ description: 'HTTP 503: simulated outage' }] } : await ucPost(ctx.admin, path, body);
     const down = ucUnreachable(r);
     if (down) throw new Unreachable('Unicommerce', down);
     return r;
   };
-  const so = await call('/services/rest/v1/oms/saleorder/get', { code: String(orderId) });
-  if (!so?.successful || !so.saleOrderDTO) return null;
-  const order = so.saleOrderDTO;
+  // An order the batch read gave is used as it is. Anything it could not give (no such order, a timeout) is asked again on its own,
+  // so it is told apart as before: "no such order" is null, no answer at all throws Unreachable.
+  const ahead = read?.get(String(orderId));
+  let order: any;
+  if (ahead && 'so' in ahead) order = ahead.so;
+  else {
+    const so = await call('/services/rest/v1/oms/saleorder/get', { code: String(orderId) });
+    if (!so?.successful || !so.saleOrderDTO) return null;
+    order = so.saleOrderDTO;
+  }
   // A cancelled order has no invoices to read, except a marketplace order Unicommerce cancelled after a customer return was received:
   // that one was sold and returned (buildMarketplaceFacts), so its sale and return invoices are read like any other order's.
   if (order.status === 'CANCELLED' && !(marketplace && returnedAfterSale(order))) return { order, returnInvoices: {} };
