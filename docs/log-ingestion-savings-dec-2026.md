@@ -58,3 +58,12 @@ Record the change in a new migration and in this file.
 
 Expected rate with all measures: about 12 to 13 MB a day, so about 0.82 GB at the end of the cycle. Checks planned for 16 Dec and about 18 Dec;
 if the measured rate is above about 19 MB a day a further cut is needed (`myntra-fulfil` to every 10 minutes saves about 3 MB a day).
+
+## 16 Dec 2026: the ledger refresh itself (stays after the cycle, not part of any revert)
+
+One "Refresh now" that morning (1,042 orders, plus the Accounting pages loading) wrote about 9,500 log lines. `accounting-ledger`
+had not been redeployed with the 15 Dec token fix and read sale orders one at a time. Deployment 25 fixes both (migration 065
+extends `uc_trim_sale_order`; `uc_orders_get` is shared with the Myntra jobs, which only gain fields they ignore). Expected: about
+a third fewer lines for a large refresh. Checked before deploying on 120 real Myntra, Nykaa and Shopify orders (same facts, notes,
+entries and invoice requests from the old and new code) and after it on the live function (6 single orders and a 39-order report
+equal to the stored ledger).
