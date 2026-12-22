@@ -7,6 +7,7 @@
 //   Clear up   bank and card lines to decide, orders needing attention, orders not invoiced yet, a fresh ledger
 //   Tally      every ledger the file uses exists in Tally; the file not yet generated for this month
 import { monthBounds, monthLabel } from './gstReport.js';
+import { tallyHas } from './tallyJson.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const dmy = (d) => { if (!d) return ''; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
@@ -21,6 +22,7 @@ export function missingLedgers({ used = [], tally = [] }) {
   const have = new Map(tally.map(t => [t.name, t.status]));
   const out = [];
   for (const name of [...new Set(used)].sort()) {
+    if (tallyHas(name)) continue;                                     // already in Tally (perhaps under another name, which the file writes)
     const s = have.get(name);
     if (!s) out.push({ name, why: 'not in the list of Tally ledgers', status: 'unknown' });
     else if (s !== 'in_tally') out.push({ name, why: s === 'will_rename' ? 'to be renamed in Tally' : 'to be created in Tally', status: s });

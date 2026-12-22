@@ -14,7 +14,7 @@
 //                                                strings (`address: [{ metadata: true, type: 'String' }, line, ...]`); the master keys (LEDMAILINGDETAILS, LEDGSTREGDETAILS,
 //                                                LEDSTATENAME, INCOMETAXNUMBER) are Tally's TDL names, to be confirmed by importing the test file into a copy company.
 //   everything else                             just the name and the group
-import { guid } from './tallyJson.js';
+import { guid, tallyHas } from './tallyJson.js';
 import { stateOfGstin, stateByCode } from './gstStates.js';
 
 const billwise = (l) => /\(order control\)$/i.test(l.name) || /^COD receivable/i.test(l.name);
@@ -22,7 +22,7 @@ const billwise = (l) => /\(order control\)$/i.test(l.name) || /^COD receivable/i
 /** tally_ledgers rows → { file: { tallymessage }, create: [...], rename: [...] }. Only will_create rows go in the file. */
 export function buildLedgersFile(ledgers, vendors = []) {
   const vendorOf = new Map((vendors || []).filter(v => v.tally_ledger_name).map(v => [v.tally_ledger_name, v]));
-  const create = ledgers.filter(l => l.status === 'will_create').sort((a, b) => a.name.localeCompare(b.name));
+  const create = ledgers.filter(l => l.status === 'will_create' && !tallyHas(l.name)).sort((a, b) => a.name.localeCompare(b.name));   // one Tally already has is never created twice
   const rename = ledgers.filter(l => l.status === 'will_rename').sort((a, b) => a.name.localeCompare(b.name));
   const tallymessage = create.map(l => {
     const o = {

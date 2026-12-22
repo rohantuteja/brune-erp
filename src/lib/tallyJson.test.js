@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTallyFile, tallyVoucher, tallyState, guid } from './tallyJson.js';
+import { buildTallyFile, tallyVoucher, tallyState, guid, TALLY_NAMES } from './tallyJson.js';
 import { groupOrderVouchers, applyRecoveries } from './tallyVouchers.js';
 
 const e = (order_name, entry_date, voucher, account, debit, credit, extra = {}) => ({ order_name, entry_date, voucher, account, debit, credit, doc: null, issued_by: 'x', memo: '', part: null, qty: null, ...extra });
@@ -46,7 +46,7 @@ test('a clearing journal: the gateway receivable starts a bill named by the orde
 test('every voucher in the file sums to zero and the ledger totals equal the ledger\'s: the built-in checks pass', () => {
   const { file, checks } = buildTallyFile({ vouchers: groupOrderVouchers(entries), orders });
   for (const m of file.tallymessage) assert.equal(Math.round((m.ledgerentries ?? m.allledgerentries).reduce((s, x) => s + Number(x.amount), 0) * 100) / 100, 0, m.vouchernumber);
-  assert.deepEqual(checks.map(c => c.ok), [true, true, true]);
+  assert.deepEqual(checks.map(c => c.ok), [true, true, true, true]);
 });
 
 test('an order with no state is left out and said so; an unbalanced voucher is left out too', () => {
@@ -108,7 +108,7 @@ const books = () => buildBooks({ from: '2026-10-01', next: '2026-11-01', start: 
 test('a fabric purchase is an item invoice in the shape of the accountant\'s own: party and GSTIN, place of supply, the stock item with godown and batch, the bill on the supplier', () => {
   const r = books();
   const t = buildTallyFile({ vouchers: [], orders: new Map(), books: r.vouchers });
-  const p = t.file.tallymessage.find(m => m.vouchertypename === 'Purchase' && m.reference === 'CF/26962' && m.partyledgername === 'Chandra Fashion');
+  const p = t.file.tallymessage.find(m => m.vouchertypename === 'Purchase UP' && m.reference === 'CF/26962' && m.partyledgername === 'Chandra Fashion');
   assert.deepEqual([p.vchentrymode, p.isinvoice, p.statename, p.placeofsupply, p.partygstin, p.vouchernumber, p.date], ['Item Invoice', true, 'Gujarat', 'Uttar Pradesh', '24AASFC4987G1ZY', 'CF/26962', '20261001']);
   const item = p.allinventoryentries[0];
   assert.deepEqual([item.stockitemname, item.rate, item.amount, item.billedqty, item.batchallocations[0].godownname, item.batchallocations[0].batchname, item.accountingallocations[0].ledgername],
@@ -121,10 +121,14 @@ test('every voucher sums to zero, items included; a bill opens before the paymen
   const r = books();
   const t = buildTallyFile({ vouchers: [], orders: new Map(), books: r.vouchers });
   assert.ok(t.checks.find(c => c.id === 'balanced').ok, JSON.stringify(t.checks));
-  const same = t.file.tallymessage.filter(m => m.vouchertypename === 'Purchase').map(m => m.vouchernumber);
-  assert.deepEqual(same, ['CF/26962', 'CF/26962-2']);
+  // Two suppliers, one invoice number: a fabric bill and a service bill are different voucher types in Tally, so both keep the number.
+  const same = t.file.tallymessage.filter(m => m.reference === 'CF/26962').map(m => [m.vouchertypename, m.vouchernumber]);
+  assert.deepEqual(same, [['Purchase UP', 'CF/26962'], ['GST EXPENSES', 'CF/26962']]);
   const order = t.file.tallymessage.filter(m => m.date === '20261001').map(m => m.vouchertypename);
-  assert.deepEqual(order, ['Purchase', 'Payment']);
+  assert.deepEqual(order, ['Purchase UP', 'Payment']);
+  const twice = books().vouchers.filter(v => v.type === 'purchase' && v.source === 'expense bill');
+  const two = buildTallyFile({ vouchers: [], orders: new Map(), books: [...twice, { ...twice[0], id: 'purchase|8' }] });
+  assert.deepEqual(two.file.tallymessage.map(m => m.vouchernumber), ['CF/26962', 'CF/26962-2']);
 });
 
 test('a payment: the supplier is debited against its bill, the bank credited with the reference and the bank\'s date; an unlinked receipt goes to its ledger', () => {
@@ -208,4 +212,27 @@ test('a payout the bank paid short of: the receipt is booked at what came, and t
   assert.deepEqual(gk.billallocations.map(b => [b.name, b.billtype, b.amount]), [['GKHR/1', 'Agst Ref', '-200.00'], ['GKHR/2', 'Agst Ref', '-100.00']]);
   // a receipt with no recovery is untouched
   assert.equal(applyRecoveries(groupOrderVouchers(entries), []).length, groupOrderVouchers(entries).length);
+});
+
+// ── Tally's own names (its master export, 22 Dec 2026) ──
+
+test('no voucher names the type "Purchase": fabric bills are "Purchase UP", service and expense bills "GST EXPENSES"', () => {
+  const t = buildTallyFile({ vouchers: [], orders: new Map(), books: books().vouchers });
+  const bills = t.file.tallymessage.filter(m => m.isinvoice).map(m => [m.partyledgername, m.vouchertypename, m.metadata.vchtype]);
+  assert.deepEqual(bills, [['Chandra Fashion', 'Purchase UP', 'Purchase UP'], ['M/s Bharti Airtel Ltd  UP', 'GST EXPENSES', 'GST EXPENSES']]);
+  assert.equal(t.file.tallymessage.some(m => m.vouchertypename === 'Purchase'), false);
+});
+
+test('a ledger the ERP calls something else is written under Tally\'s name everywhere in the voucher; one Tally lacks is reported', () => {
+  const v = { id: 'payment|1', type: 'payment', source: 'bank', date: '2026-11-05', number: 'ERP/PY/2627/00001', ref: '1', memo: 'top-up', billRefs: [], balanced: true, debit: 100, credit: 100,
+    lines: [{ account: 'Velocity Prepaid Recharge Account', debit: 100, credit: 0 }, { account: 'ICICI Bank', debit: 0, credit: 100 }] };
+  const cash = { ...v, id: 'payment|2', number: 'ERP/PY/2627/00002', lines: [{ account: 'CASH AT POS DELHI', debit: 100, credit: 0 }, { account: 'ICICI Bank', debit: 0, credit: 100 }] };
+  const t = buildTallyFile({ vouchers: [], orders: new Map(), books: [v, cash] });
+  const [m] = t.file.tallymessage;
+  assert.equal(m.partyledgername, 'Velocity Wallet Recharge');
+  assert.equal(m.allledgerentries[0].ledgername, 'Velocity Wallet Recharge');
+  assert.equal(m.allledgerentries[1].bankallocations[0].paymentfavouring, TALLY_NAMES['Velocity Prepaid Recharge Account']);
+  const names = t.checks.find(c => c.id === 'names');
+  assert.equal(names.ok, false);
+  assert.match(names.detail, /CASH AT POS DELHI/);
 });

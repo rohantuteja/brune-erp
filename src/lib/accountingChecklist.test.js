@@ -97,17 +97,21 @@ test('GSTR-1 and GSTR-3B are not steps of the checklist: they are filed from Tal
 });
 
 test('ledgers the file creates itself do not block; renames and unknown names still do', () => {
-  const tally = [{ name: 'Customer (order control)', status: 'will_create' }, { name: 'COD receivable (Velocity)', status: 'will_rename' }];
+  const tally = [{ name: 'Customer (order control)', status: 'will_create' }, { name: 'Old Shipping Ledger', status: 'will_rename' }];
   let c = buildChecklist({ ...good(), missing: missingLedgers({ used: ['Customer (order control)'], tally }) });
   assert.equal(step(c, 'ledgers').status, 'info');
   assert.equal(step(c, 'ledgers').blocker, false);
   assert.equal(c.ready, true);
-  c = buildChecklist({ ...good(), missing: missingLedgers({ used: ['Customer (order control)', 'COD receivable (Velocity)', 'Brand new ledger'], tally }) });
+  c = buildChecklist({ ...good(), missing: missingLedgers({ used: ['Customer (order control)', 'Old Shipping Ledger', 'Brand new ledger'], tally }) });
   assert.equal(step(c, 'ledgers').blocker, true);
   assert.match(step(c, 'ledgers').title, /^2 ledgers/);
   assert.match(step(c, 'ledgers').detail, /1 to be renamed by hand/);
   assert.match(step(c, 'ledgers').detail, /1 not in the list/);
   assert.equal(step(c, 'ledgers').items.length, 2);
+});
+
+test('a ledger Tally has under another name is not reported missing: the file writes Tally\'s name', () => {
+  assert.deepEqual(missingLedgers({ used: ['PicknPack Solutions India Pvt Ltd', 'Velocity Prepaid Recharge Account'], tally: [{ name: 'PicknPack Solutions India Pvt Ltd', status: 'will_create' }] }), []);
 });
 
 test('GoKwik: payments of the last day of the month paid out next month do not make the report incomplete (the bank decides, not the last transaction date)', () => {

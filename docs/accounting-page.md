@@ -143,15 +143,28 @@ the owner presses "The accountant imported this file into Tally" (and "I renamed
 vouchers, **has not been imported on a real Tally**: try it on a copy company.
 
 ## Not in the first version (listed on the page)
-Purchase vouchers from the bills (type `Purchase`: the owner's `Purchase UP` and `GST EXPENSES` are voucher *names*, not types; the gateway true-up), payment and receipt vouchers for the other
+Purchase vouchers from the bills (the gateway true-up), payment and receipt vouchers for the other
 bank lines (salaries, rent, suppliers, Suspense), the card journal (`Rohan (Director Personal Credit Card)`), stock items on sales and the monthly stock
 journal, the Meta and Velocity month-end provisions, an export log that stops an already-exported voucher from changing (rule: an entry exported to
 Tally is never changed; a correction is a new document dated when it is found). Decisions still open are in the memory notes `tally-accountant-answers`
 and `tally-ledgers-to-create`.
 
-## Voucher types (the owner, 18 Nov 2026)
-`SALES UP`, `Purchase UP` and `GST EXPENSES` are voucher **names** in his Tally, not types. The file uses the standard types: **Sales, Credit Note, Receipt, Payment,
-Purchase, Journal** (and Stock Journal). Stock: sales stay accounting invoices (no stock items); closing stock stays a journal, as the accountant does it today
+## Voucher types and ledger names: as his Tally has them (checked on his Tally, 22 Dec 2026)
+The first real import was refused with **"Referenced master is missing: Voucher Type"**. His Tally has **no voucher type called `Purchase`**: Tally's own purchase type
+is renamed **`Purchase UP`**, with **`GST EXPENSES`** under it. (The note of 18 Nov that these were voucher *names* was wrong.) The file uses: **Sales, Credit Note,
+Receipt, Payment, Journal, Stock Journal**, **`Purchase UP`** for fabric bills and **`GST EXPENSES`** for service and expense bills.
+
+The ERP keeps its own ledger names; the file is written in Tally's (`TALLY_NAMES` in `src/lib/tallyJson.js`): Velocity Prepaid Recharge Account → `Velocity Wallet
+Recharge`, COD receivable (Velocity) → `COD Receivable (Velocity)`, Cash → `CASH IN HAND` (the accountant's cash ledger; Tally also has `Petty Cash`), PicknPack,
+Mittal Hosiery (Delhi), VIPUL ENTERPRISES and the TDS ledger. Ledgers Tally already has are never sent again as masters (a bare or different master could overwrite
+the accountant's). **`CASH AT POS DELHI` (the wholesale cash deposits) and `FINANCE COST` (a group in Tally) have no ledger**: the file's checks warn, and Tally
+refuses those vouchers until a ledger exists or the owner names the one to use.
+
+**Proven on his Tally (November, 22 Dec 2026):** the ledger masters, sales, credit notes, journals, payments, receipts, `GST EXPENSES` bills and a `Purchase UP`
+fabric bill (metres and rates into stock, supplier invoice number, bill-wise reference) all import with no exception. Tally numbers `Purchase UP` vouchers itself
+(automatic numbering); the supplier's invoice number stays in "Supplier Invoice No.". Not yet tried: the month-end journals and a whole month in one file.
+
+Stock: sales stay accounting invoices (no stock items); closing stock stays a journal, as the accountant does it today
 (a stock journal turning fabric into dresses and work in progress, and his own entry for the wholesale stock). The ERP will generate that monthly Stock Journal from
 the cutting and production data (next slice).
 
