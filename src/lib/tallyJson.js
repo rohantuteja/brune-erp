@@ -10,12 +10,35 @@ import { BOOKS } from './tallyBooks.js';
 
 export const TALLY = {
   gstin: '09AALCR1014K1ZB', state: 'Uttar Pradesh', registration: 'Uttar Pradesh Registration',
-  // The owner (18 Nov 2026): SALES UP, Purchase UP and GST EXPENSES are voucher NAMES in his Tally, not types; the types are the standard ones.
-  types: { sales: 'Sales', credit_note: 'Credit Note', receipt: 'Receipt', journal: 'Journal', payment: 'Payment', purchase: 'Purchase', expense: 'Purchase', stock_journal: 'Stock Journal' },
+  // The voucher types as his Tally has them (its master export, 22 Dec 2026). There is NO type called "Purchase": Tally's own purchase type is renamed
+  // "Purchase UP" (goods), with "GST EXPENSES" under it (service and expense bills). A voucher naming "Purchase" is refused: "Referenced master is missing".
+  types: { sales: 'Sales', credit_note: 'Credit Note', receipt: 'Receipt', journal: 'Journal', payment: 'Payment', purchase: 'Purchase UP', expense: 'GST EXPENSES', stock_journal: 'Stock Journal' },
   customer: 'Customer (order control)', myntra: 'Myntra receivable (order control)', nykaa: 'Nykaa receivable (order control)', bank: 'ICICI Bank',
   // The one stock item every sale and return of the ready garments is booked on (owner, 18 Nov 2026: one item for all styles); HSN as on the accountant's own sales vouchers.
   item: 'BRUNE LADIES DRESSES', hsn: '6204', unit: 'Pcs',
 };
+// The ERP's name for a ledger → the name that ledger has in his Tally (same export). The ERP keeps its own names; only the file is written in Tally's.
+export const TALLY_NAMES = {
+  'Velocity Prepaid Recharge Account': 'Velocity Wallet Recharge',
+  'COD receivable (Velocity)': 'COD Receivable (Velocity)',
+  Cash: 'CASH IN HAND',
+  'PicknPack Solutions India Pvt Ltd': 'Picknpack Solutions India Private Limited',
+  'Mittal Hosiery Private Limited (Delhi)': 'Mittal Hosiery Private Limited',
+  'Tax Deducted at source 26-27': 'Tax Deducted At Source 2026-27',
+  'VIPUL ENTERPRISES': 'Vipul Enterprises',
+};
+// Already in his Tally under the ERP's own name, though the ERP's list still says "to be created": a master sent again could overwrite what the accountant filled in.
+const ALSO_IN_TALLY = new Set(['Gupta Trading Co', 'Nykaa Fashion Limited', 'Parmanand Transport Service']);
+export const tallyHas = (name) => name in TALLY_NAMES || ALSO_IN_TALLY.has(name);
+// Names the ERP can post to that his Tally had no ledger for (FINANCE COST is a group there): a voucher using one is refused until the ledger exists.
+const NOT_IN_TALLY = new Set(['CASH AT POS DELHI', 'FINANCE COST']);
+const NAME_KEYS = new Set(['ledgername', 'partyledgername', 'partyname', 'basicbuyername', 'gstledgersource', 'hsnledgersource', 'paymentfavouring']);
+function inTallyNames(o) {
+  if (Array.isArray(o)) return o.map(inTallyNames);
+  if (!o || typeof o !== 'object') return o;
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, NAME_KEYS.has(k) && typeof v === 'string' ? (TALLY_NAMES[v] ?? v) : inTallyNames(v)]));
+}
+
 // Receivable / payable ledgers that Tally tracks bill by bill, and what names their bills.
 const BY_SALE_DOC = new Set([TALLY.customer, TALLY.myntra, TALLY.nykaa]);   // the bill is the sale invoice (a marketplace's receivable too)
 const BY_ORDER = new Set(['Easebuzz Private Limited', 'COD receivable (Velocity)']);   // the bill is the order
@@ -132,7 +155,7 @@ const qtyText = (n, unit) => ` ${String(Math.round(n * 1000) / 1000)} ${unit}`;
  *   payment / receipt   an accounting voucher: the supplier's line carries its bills (Agst Ref) or an Advance, the bank line the reference and the bank's date.
  */
 export function tallyBookVoucher(v) {
-  const typeName = TALLY.types[v.type];
+  const typeName = TALLY.types[v.type === 'purchase' && v.source === 'expense bill' ? 'expense' : v.type];
   const g = guid(`erp-2627|${v.type}|${v.id}`);
   const company = { gstregistration: { value: TALLY.registration, taxtype: 'GST', taxregistration: TALLY.gstin }, cmpgstin: TALLY.gstin, cmpgststate: TALLY.state };
   const head = (view) => ({ metadata: { type: 'Voucher', remoteid: g, vchtype: typeName, action: 'Create', objview: view }, date: ymd(v.date), effectivedate: ymd(v.date), guid: g, vouchertypename: typeName, vouchernumber: v.number, narration: v.memo, ...company, persistedview: view });
@@ -201,19 +224,22 @@ export function buildTallyFile({ vouchers, orders, books = [], limit = null }) {
     messages.push(t); counts[v.type] = (counts[v.type] ?? 0) + 1;
   }
   // A bill or a sale is opened before it is settled: on one day the vouchers that open a bill go first, so every Agst Ref finds its bill.
-  const RANK = { Sales: 0, Purchase: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
+  const RANK = { Sales: 0, [TALLY.types.purchase]: 0, [TALLY.types.expense]: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
   messages.sort((a, b) => a.date.localeCompare(b.date) || (RANK[a.vouchertypename] ?? 2) - (RANK[b.vouchertypename] ?? 2));
   // The built-in checks: every voucher in the file balances in Tally's own signs, and the ledger totals of what was written equal the ERP ledger's.
   const unbalanced = messages.filter(m => Math.abs(entriesSum(m)) > 0.005);
   const written = accountTotals(vouchers.filter(v => messages.some(m => m.guid === guid(`erp-2627|${v.type}|${v.id}`))));
   const all = accountTotals(vouchers);
   const gaps = limit ? [] : Object.keys(all).filter(a => Math.abs((written[a]?.debit ?? 0) - all[a].debit) > 0.005 || Math.abs((written[a]?.credit ?? 0) - all[a].credit) > 0.005);
+  const used = messages.flatMap(m => [...entriesOf(m), ...(m.allinventoryentries ?? []).flatMap(i => i.accountingallocations ?? [])].map(e => e.ledgername));
+  const absent = [...new Set(used.filter(n => NOT_IN_TALLY.has(n)))];
   const checks = [
     { id: 'balanced', ok: unbalanced.length === 0, detail: unbalanced.length ? `${unbalanced.length} voucher(s) do not sum to zero in the file.` : `Every one of the ${messages.length} vouchers sums to zero.` },
     { id: 'totals', ok: gaps.length === 0, detail: limit ? 'A test file: ledger totals are not compared.' : gaps.length ? `The file's totals differ from the ledger's for: ${gaps.slice(0, 5).join(', ')}.` : 'Every ledger\'s debit and credit total in the file equals the order ledger\'s.' },
     { id: 'skipped', ok: errors.length === 0, detail: errors.length ? `${errors.length} voucher(s) left out: ${errors.slice(0, 3).map(e => e.problem).join('; ')}.` : 'No voucher was left out.' },
+    { id: 'names', ok: absent.length === 0, detail: absent.length ? `Tally had no ledger called ${absent.join(', ')} (checked 22 Dec 2026): create it there before importing, or those vouchers are refused.` : 'No voucher uses a ledger Tally is known to lack.' },
   ];
-  return { file: { tallymessage: messages }, errors, counts, checks, totals: written };
+  return { file: { tallymessage: messages.map(inTallyNames) }, errors, counts, checks, totals: written };
 }
 
 export const tallyFileName = (month, test) => `Tally-vouchers-${month}${test ? '-TEST' : ''}.json`;

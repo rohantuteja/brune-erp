@@ -43,14 +43,21 @@ test('one file: the ledgers to create come first, then the vouchers, so a single
 });
 
 test('a supplier\'s own ledger is created with its GSTIN, PAN, state and registration type, never as a bare name', () => {
-  const ledgers = [{ name: 'VIPUL ENTERPRISES', under: 'Sundry Creditors', status: 'will_create' }, { name: 'Goodwill credits', under: 'Indirect Expenses', status: 'will_create' }];
-  const vendors = [{ name: 'VIPUL ENTERPRISES', tally_ledger_name: 'VIPUL ENTERPRISES', gstin: '07AFJPJ5098M1ZS', pan: 'AFJPJ5098M', state_code: '07', address: 'X/4070, Gali No. -17\nDelhi', pincode: '110031' }];
+  const ledgers = [{ name: 'NEW FABRIC TRADERS', under: 'Sundry Creditors', status: 'will_create' }, { name: 'Goodwill credits', under: 'Indirect Expenses', status: 'will_create' }];
+  const vendors = [{ name: 'NEW FABRIC TRADERS', tally_ledger_name: 'NEW FABRIC TRADERS', gstin: '07AFJPJ5098M1ZS', pan: 'AFJPJ5098M', state_code: '07', address: 'X/4070, Gali No. -17\nDelhi', pincode: '110031' }];
   const m = buildLedgersFile(ledgers, vendors).file.tallymessage;
-  const v = m.find(x => x.name === 'VIPUL ENTERPRISES');
+  const v = m.find(x => x.name === 'NEW FABRIC TRADERS');
   assert.deepEqual([v.parent, v.isbillwiseon, v.gstregistrationtype, v.partygstin, v.incometaxnumber, v.ledstatename, v.countryofresidence], ['Sundry Creditors', true, 'Regular', '07AFJPJ5098M1ZS', 'AFJPJ5098M', 'Delhi', 'India']);
   assert.deepEqual(v.ledgstregdetails[0], { applicablefrom: '20260401', gstregistrationtype: 'Regular', placeofsupply: 'Delhi', gstin: '07AFJPJ5098M1ZS' });
   assert.equal(v.ledmailingdetails[0].state, 'Delhi'); assert.deepEqual(v.ledmailingdetails[0].address, [{ metadata: true, type: 'String' }, 'X/4070, Gali No. -17', 'Delhi']); assert.equal(v.ledmailingdetails[0].pincode, '110031');
   assert.equal(m.find(x => x.name === 'Goodwill credits').partygstin, undefined);                       // an expense ledger stays as it was
   const noGstin = buildLedgersFile([{ name: 'Local Shop', under: 'Sundry Creditors', status: 'will_create' }], [{ name: 'Local', tally_ledger_name: 'Local Shop', gstin: null, pan: 'ABCDE1234F', state_code: '09' }]).file.tallymessage[0];
   assert.deepEqual([noGstin.gstregistrationtype, noGstin.incometaxnumber, noGstin.ledstatename, noGstin.partygstin], ['Unregistered/Consumer', 'ABCDE1234F', 'Uttar Pradesh', undefined]);
+});
+
+test('a ledger Tally already has, under any spelling, is not created a second time', () => {
+  const r = buildLedgersFile([{ name: 'PicknPack Solutions India Pvt Ltd', under: 'Sundry Creditors', status: 'will_create' }, { name: 'Tax Deducted at source 26-27', under: 'Current Assets', status: 'will_create' }, { name: 'VIPUL ENTERPRISES', under: 'Sundry Creditors', status: 'will_create' },
+    { name: 'Gupta Trading Co', under: 'Sundry Creditors', status: 'will_create' }, { name: 'Goodwill credits', under: 'Indirect Expenses', status: 'will_create' }]);
+  assert.deepEqual(r.file.tallymessage.map(m => m.name), ['Goodwill credits']);
+  assert.deepEqual(r.create.map(l => l.name), ['Goodwill credits']);
 });
