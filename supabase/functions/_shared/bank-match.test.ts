@@ -355,3 +355,11 @@ test('the sweep FD and cash withdrawals: the owner\'s rules file them, both buck
   const dir = one(bank('2026-11-06', 'INF/NEFT/IN42631059597294/KKBK0000430/81954234 /Fsalary /RohanTuteja', { debit: 50000 }), { ...ctx, notes: [{ note: 'salary', bucket: 'Salary Payable', learned: false }] });
   assert.equal(dir.status, 'matched'); assert.equal(dir.bucket, 'Director Salary Payable- Rohan Tuteja');
 });
+
+test('a payout GoKwik paid short of, having kept its own bills, is matched to the credit that reached the bank and says so', () => {
+  const ctx: Ctx = { ...empty, payouts: [{ source: 'gokwik', utr: 'HDFCH01', date: '2026-11-23', amount: 4082.18, payments: 4, kept: 2260.5 }] };
+  const line: Line = { key: '1', account_kind: 'bank', txn_date: '2026-11-23', remarks: 'NEFT-HDFCH01-EASEBUZZ PRIVATE LIMITED', debit: 0, credit: 4082.18, category: null, section: null };
+  const c = classify([line], ctx).get('1')!;
+  assert.equal(c.status, 'matched');
+  assert.match(c.reason, /₹6342\.68.*kept ₹2260\.50.*₹4082\.18 reached the bank/);
+});

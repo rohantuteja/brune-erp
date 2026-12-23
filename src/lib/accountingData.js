@@ -8,6 +8,7 @@ import { buildBooks, findRecoveries, BOOKS } from './tallyBooks.js';
 import { salaryWindow } from './tallyMonthEnd.js';
 import { manualVouchers, wholesaleRefs } from './manualEntries.js';
 import { tcsBooked, tcsVoucher } from './tcsFiled.js';
+import { unprovenEasebuzz, unbookedSettlements } from './gokwikProof.js';
 
 const missingTable = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
 const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
@@ -26,8 +27,13 @@ export async function fetchAccounting(supabase, month, today) {
 
   // Every Easebuzz credit in the bank in the month should be proven by a GoKwik payout line: that, not the date of the last transaction, says whether the report is complete
   // (payments made in the last days of the month are paid out, and appear in the report, in the next month).
-  const easebuzz = await pages((a, b) => supabase.from('finance_lines').select('kind').gte('txn_date', from).lt('txn_date', next).gt('credit', 0).ilike('remarks', '%easebuzz%').order('id').range(a, b));
-  const gokwikPayouts = easebuzz.filter(l => l.kind === 'gokwik_payout').length, gokwikUnproven = easebuzz.length - gokwikPayouts;
+  const easebuzz = await pages((a, b) => supabase.from('finance_lines').select('kind, remarks, credit, txn_date').gte('txn_date', from).lt('txn_date', next).gt('credit', 0).ilike('remarks', '%easebuzz%').order('id').range(a, b));
+  // The report's payments settled around the month: they also account for a credit that was filed by hand (gokwikProof.js). A payout reaches the bank the day it is settled.
+  const lastDays = new Date(`${next}T00:00:00Z`); lastDays.setUTCDate(lastDays.getUTCDate() + 5);
+  const firstDays = new Date(`${from}T00:00:00Z`); firstDays.setUTCDate(firstDays.getUTCDate() - 5);
+  const settled = await pages((a, b) => supabase.from('gokwik_payments').select('utr, credit, deduction, order_name, settlement_date').gte('settlement_date', firstDays.toISOString().slice(0, 10)).lt('settlement_date', lastDays.toISOString().slice(0, 10)).order('payment_id').range(a, b));
+  const gokwikUnprovenLines = unprovenEasebuzz(easebuzz, settled).map(l => ({ date: l.txn_date, amount: Number(l.credit) }));
+  const gokwikUnproven = gokwikUnprovenLines.length, gokwikPayouts = easebuzz.length - gokwikUnproven;
   const bankUnresolved = (await supabase.from('finance_lines').select('id', { count: 'exact', head: true }).gte('txn_date', from).lt('txn_date', next).not('status', 'in', '(matched,ignored)')).count ?? 0;
 
   const bills = await pages((a, b) => supabase.from('vendor_invoices').select('id, vendor, vendor_id, invoice_no, invoice_date, subtotal, tax, total, tax_type, tax_rate, supplier_gstin, status, opening, kind, file_path, source, lines, expense_ledger').neq('status', 'void').order('id').range(a, b));
@@ -92,7 +98,10 @@ export async function fetchAccounting(supabase, month, today) {
   const setting = async (key) => { const r = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle(); let v = r.data?.value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch { /* keep the text */ } } return v ?? null; };
   const rentSetting = Number(await setting('rent_monthly')) || null;
   const monthEndInput = { salaryNext, bankCoveredTo, rentMonthly: rentSetting, salaryOverride: (await setting('salary_expense')) || {} };
-  const books = buildBooks({ from, next, start, bills, vendors, handled, bankLines, buckets, payeeLinks: pl.data || [], cardLines, cardCoveredTo, trueups: tu.data || [], twoB: tb.data || [], provisionOpening, discounts: dc.data || [], recoveries: findRecoveries({ entries, bankLines }) });
+  // What GoKwik kept from payouts is looked for from the books' start, not only in this month: an earlier month's deduction has already settled that month's GoKwik
+  // bills, and without it those bills look open and take this month's deduction. Only this month's receipts carry the voucher lines.
+  const payoutBank = await pages((a, b) => supabase.from('ledger_entries').select('entry_date, voucher, account, debit, credit, doc').eq('voucher', 'payout').eq('account', 'ICICI Bank').gte('entry_date', start).lt('entry_date', next).order('id').range(a, b));
+  const books = buildBooks({ from, next, start, bills, vendors, handled, bankLines, buckets, payeeLinks: pl.data || [], cardLines, cardCoveredTo, trueups: tu.data || [], twoB: tb.data || [], provisionOpening, discounts: dc.data || [], recoveries: findRecoveries({ entries: payoutBank, bankLines }) });
   // His own entries (journals, wholesale invoices). A receipt from a wholesale buyer settles that buyer's invoices, oldest first.
   const me = await supabase.from('manual_entries').select('id, kind, entry_date, number, narration, lines, invoice, in_tally, voided_at').is('voided_at', null).order('entry_date').order('id');
   if (me.error && !missingTable(me.error)) throw new Error(me.error.message);
@@ -116,8 +125,11 @@ export async function fetchAccounting(supabase, month, today) {
     ...books.vouchers.flatMap(v => [...v.lines, ...(v.itemLines || [])].map(l => l.account)),
   ];
 
+  // Payments the report has settled in the month that the stored ledger has not booked yet (it was calculated before the report was loaded).
+  const waitingPayout = await pages((a, b) => supabase.from('ledger_orders').select('order_name').eq('exception_type', 'awaiting_payout').order('order_name').range(a, b));
+  const gokwikUnbooked = unbookedSettlements({ payments: settled.filter(p => p.settlement_date >= from && p.settlement_date < next), entries, waiting: waitingPayout.map(o => o.order_name) });
   const checklistInput = {
-    month, today, tcs, accounts: accountRows, gokwikSettledTo, gokwikPayouts, gokwikUnproven, velocityTo, myntraSettledTo, billsReview, bills, toUpload, noCopy, twoBLoaded: !!twoB, bankUnresolved,
+    month, today, tcs, accounts: accountRows, gokwikSettledTo, gokwikPayouts, gokwikUnproven, gokwikUnprovenLines, gokwikUnbooked, velocityTo, myntraSettledTo, billsReview, bills, toUpload, noCopy, twoBLoaded: !!twoB, bankUnresolved,
     orders: { total: orderRows.length, waitingInvoice: orderRows.filter(o => o.status === 'waiting_invoice').length, open }, attentionAll,
     ledgerRun: run ? { finishedAt: run.finished_at, held: (run.summary?.held || []).length } : null,
     missing: missingLedgers({ used, tally }), exportedAt: null,

@@ -203,3 +203,18 @@ test("Myntra's filed TCS must be entered for a month from November that had Mynt
   assert.ok(!nov({ filed: null, booked: 0, myntra: false }).steps.some(s => s.id === 'tcs'));
   assert.ok(!buildChecklist({ ...good(), tcs: { filed: null, booked: 100.8, myntra: true } }).steps.some(s => s.id === 'tcs'));   // October is the accountant's
 });
+
+test('GoKwik: the blocker names the credits, and does not ask for a newer report when the report already reaches past them', () => {
+  const covered = step(buildChecklist({ ...good(), gokwikUnproven: 1, gokwikUnprovenLines: [{ date: '2026-10-17', amount: 8814.93 }] }), 'gokwik').detail;
+  assert.match(covered, /₹8,814\.93 on 17\/10\/2026/);
+  assert.match(covered, /downloading it again will not help/);
+  const short = step(buildChecklist({ ...good(), gokwikSettledTo: '2026-10-12', gokwikUnproven: 1, gokwikUnprovenLines: [{ date: '2026-10-17', amount: 500 }] }), 'gokwik').detail;
+  assert.match(short, /Download the newer rawSettlementReport/);
+});
+
+test('GoKwik: settled payments the ledger has not booked block the file, with the amount', () => {
+  const c = buildChecklist({ ...good(), gokwikUnbooked: { count: 65, amount: 86005.42 } });
+  assert.equal(step(c, 'gokwik-booked').blocker, true);
+  assert.match(step(c, 'gokwik-booked').detail, /₹86,005\.42/);
+  assert.equal(step(buildChecklist({ ...good(), gokwikUnbooked: { count: 0, amount: 0 } }), 'gokwik-booked'), undefined);
+});

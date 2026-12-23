@@ -242,8 +242,8 @@ async function removeUpload(admin: any, user: { id?: string; name: string }, fn:
 
 // ── Matching ─────────────────────────────────────────────────────────────────────────────────
 async function loadContext(admin: any): Promise<Ctx> {
-  const gk = await fetchAll<{ utr: string; settlement_date: string; credit: number }>((f, t) => admin.from('gokwik_payments').select('utr, settlement_date, credit').not('utr', 'is', null).range(f, t));
-  const payouts: Payout[] = payoutsOf(gk.map(r => ({ utr: r.utr, settlement_date: r.settlement_date, credit: Number(r.credit) }))).map(p => ({ source: 'gokwik' as const, ...p }));
+  const gk = await fetchAll<{ utr: string; settlement_date: string; credit: number; deduction: number }>((f, t) => admin.from('gokwik_payments').select('utr, settlement_date, credit, deduction').not('utr', 'is', null).range(f, t));
+  const payouts: Payout[] = payoutsOf(gk.map(r => ({ utr: r.utr, settlement_date: r.settlement_date, credit: Number(r.credit), deduction: Number(r.deduction ?? 0) }))).map(p => ({ source: 'gokwik' as const, ...p }));
   // Myntra's payouts (its settlement reports): one per UTR, the sum of its lines is what the bank received.
   const my = await fetchAll<any>((f, t) => admin.from('myntra_settlement_lines').select('utr, settled_on, invoice, dir, net').order('id').range(f, t));
   for (const p of myntraPayoutsOf(my.map(l => ({ utr: l.utr, settled_on: l.settled_on, invoice: l.invoice, dir: l.dir, net: Number(l.net) })))) {

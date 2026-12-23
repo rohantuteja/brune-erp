@@ -14,6 +14,18 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const dmy = (d) => { if (!d) return ''; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 864e5);
 const addDays = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** Says which credits are left, and whether a newer report can help: a report already reaching past them will not explain them. */
+function unmatchedGokwik(d) {
+  const lines = d.gokwikUnprovenLines || [];
+  const named = lines.slice(0, 4).map(l => `${inr(l.amount)} on ${dmy(l.date)}`).join(', ') + (lines.length > 4 ? ` and ${lines.length - 4} more` : '');
+  const which = named ? `${named}. ` : '';
+  const covered = lines.length > 0 && lines.every(l => String(l.date).slice(0, 10) <= String(d.gokwikSettledTo).slice(0, 10));
+  return covered
+    ? `${which}The report already reaches payouts of ${dmy(d.gokwikSettledTo)}, so downloading it again will not help. Open Bank & card and compare the amount with the report's payout of that date.`
+    : `${which}The report reaches payouts of ${dmy(d.gokwikSettledTo)}. Download the newer rawSettlementReport so these payouts can be matched to their orders and booked.`;
+}
 
 /** The last day of 'YYYY-MM'. */
 export const monthEnd = (month) => addDays(monthBounds(month).next, -1);
@@ -77,8 +89,10 @@ export function buildChecklist(d) {
   add('uploads', !d.gokwikSettledTo
     ? { id: 'gokwik', title: 'Upload the GoKwik settlement report', status: 'todo', blocker: true, detail: 'No GoKwik report has been uploaded.', ...gk }
     : (d.gokwikUnproven || 0) > 0
-      ? { id: 'gokwik', title: `${plural(d.gokwikUnproven, 'Easebuzz credit')} in the bank not matched to a GoKwik payout`, status: 'todo', blocker: true, detail: `The report reaches payouts of ${dmy(d.gokwikSettledTo)}. Download the newer rawSettlementReport so these payouts can be matched to their orders and booked.`, ...gk }
+      ? { id: 'gokwik', title: `${plural(d.gokwikUnproven, 'Easebuzz credit')} in the bank not matched to a GoKwik payout`, status: 'todo', blocker: true, detail: unmatchedGokwik(d), ...gk }
       : { id: 'gokwik', title: 'Every GoKwik payout of the month is in the report', status: 'done', detail: `${(d.gokwikPayouts || 0) ? `${d.gokwikPayouts} Easebuzz credit${d.gokwikPayouts === 1 ? '' : 's'} in the bank, all matched to the report` : 'No Easebuzz credit in the bank this month'} (the report reaches payouts of ${dmy(d.gokwikSettledTo)}). Payments of the last days of the month are paid out, and listed, next month: that is not a gap.`, ...gk });
+
+  if (d.gokwikUnbooked?.count > 0) add('uploads', { id: 'gokwik-booked', title: `${plural(d.gokwikUnbooked.count, 'GoKwik payment')} in the report not in the ledger yet`, status: 'todo', blocker: true, detail: `${inr(d.gokwikUnbooked.amount)} of settled payments would be missing from the file: the ledger was calculated before the report was loaded. Press Refresh now on the Ledger page.`, link: { label: 'Ledger', tab: 'ledger' } });
 
   const vl = { link: { label: 'Velocity wallet', tab: 'velocity' } };
   const vGap = d.velocityTo ? daysBetween(d.velocityTo, end) : null;
