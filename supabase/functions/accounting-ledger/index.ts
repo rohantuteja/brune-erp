@@ -42,6 +42,7 @@
 //            that is running) and save orders for up to budget_s seconds. A run holds the queue
 //            of Shopify order ids: a full run is every order updated since the start date, an
 //            incremental one those updated since the last run plus every open order.
+//   orders — { orders: ["38171"] } work out and save named orders again (after a decision was recorded for them).
 //   tick   — what the schedule calls every 10 minutes. Does nothing unless
 //            app_settings.ledger_sync_mode is "live"; then it continues a part-done run, or
 //            starts a full run (each night) or an incremental one (each hour), or retries the
@@ -99,7 +100,8 @@ serve(async (req) => {
       case 'velocity_gap': return json(await velocityGap(ctx, body));
       case 'sync':   return json(await sync(ctx, body));
       case 'tick':   return json(await tick(ctx, body));
-      default:       return json({ error: 'action must be order, report, credit, velocity_gap, sync or tick' }, 400);
+      case 'orders': return json(await refreshOrders(ctx, body));
+      default:       return json({ error: 'action must be order, report, credit, velocity_gap, sync, tick or orders' }, 400);
     }
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : String(err) }, 500);
@@ -264,6 +266,22 @@ async function latestRunning(ctx: Ctx) {
 async function sync(ctx: Ctx, body: any) {
   const running = await latestRunning(ctx);
   const run = running ?? await startRun(ctx, body.kind === 'incremental' ? 'incremental' : body.kind === 'retry' ? 'manual' : 'full');
+  return advance(ctx, run, budgetMs(body));
+}
+
+// Recompute and save named orders now (a decision was just recorded for them, e.g. a goodwill credit), without a whole refresh.
+// Orders the last run held back are queued again too, so that this small run does not drop their retry.
+async function refreshOrders(ctx: Ctx, body: any) {
+  const names = (Array.isArray(body.orders) ? body.orders : []).map((n: unknown) => String(n).replace(/^#/, '')).filter(Boolean).slice(0, CHUNK);
+  if (!names.length) return { error: 'orders is required' };
+  if (await latestRunning(ctx)) return { busy: true };
+  const { data } = await ctx.admin.from('ledger_orders').select('order_id, channel_ref').in('order_name', names);
+  const wanted: Array<number | string> = (data ?? []).flatMap(r => r.order_id != null ? [Number(r.order_id)] : r.channel_ref ? [`M:${r.channel_ref}`] : []);
+  if (!wanted.length) return { error: 'no such order in the ledger' };
+  const { data: prev } = await ctx.admin.from('ledger_runs').select('summary').eq('status', 'done').order('started_at', { ascending: false }).limit(1);
+  const queue = [...new Set([...wanted, ...heldKeys(prev?.[0]?.summary)])];
+  const { data: run, error } = await ctx.admin.from('ledger_runs').insert({ kind: 'manual', status: 'running', queue, total: queue.length, summary: { missing: [], held: [], named: names } }).select('*').single();
+  if (error) throw new Error(`could not start a run: ${error.message}`);
   return advance(ctx, run, budgetMs(body));
 }
 

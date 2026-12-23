@@ -309,3 +309,10 @@ test('bills booked from GSTR-2B with no invoice copy are listed, until the PDF i
   assert.deepEqual(r.itc.lists.noCopy, []);
   assert.equal(r.checks.find(c => c.id === 'nocopy'), undefined);
 });
+
+test('the TCS Myntra filed replaces what the payouts booked', () => {
+  const r = buildGstr3b({ ...base, tcsFiled: 500 });
+  assert.equal(r.tcs.tcs, 500);
+  assert.equal(r.tcs.filed, true);
+  assert.equal(r.tcs.tds, buildGstr3b(base).tcs.tds);
+});

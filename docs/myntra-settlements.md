@@ -95,3 +95,20 @@ input GST ₹1,247.38 (₹1,247.40); bank ₹12,862.76 (the statement).
 Analytics → Bank & card → Upload → *Myntra settlement report*. The result lists every payout with its state (in the bank and booked /
 not in the bank statement yet / differs from the bank credit). Weekly is useful (a returned parcel, a stuck order or a wrong charge shows
 days earlier); monthly is the minimum: after month end, with the bank statement, upload the monthly settled report.
+
+## The month's TCS is the figure Myntra filed (23 Dec 2026)
+
+Myntra deducts TCS from each payout, but what it **files** for a month (GSTR-8, seen in GSTR-2A → TCS Credits) is 0.5% of, per buyer state,
+the value of what it packed in the month (our invoice value: seller price before GST) **less what it marked returned or RTO in that month**, by
+its own dates. Checked on the portal against its "Monthly Reports" GSTR files for October and November: the files' invoice values give the filed
+taxable value to within a rupee a state (one order apart in October). The `tcs_amount`
+column of those files is on the customer price and is **not** what is filed. The ERP cannot reproduce the figure from its own orders (a return is
+dated when the parcel is received), so:
+
+- the order ledger books TCS and TDS only as a payout deducts them (the per-order booking at the sale, PR #83, was undone: it did not match);
+- once a month the owner enters the filed TCS on **Accounting** (table `tcs_filed`, migration 067; a blocker from November for a month with
+  Myntra orders). `src/lib/tcsFiled.js` adds one journal at the month end, `Tax Collected at source <FY>` against the Myntra receivable, for the
+  filed figure less what the payouts booked that month, so the month's TCS ledger ends on exactly the filed figure;
+- the GSTR-3B sheet shows the filed figure.
+
+TDS (section 194-O, 0.1%) is income tax: it stays as the payouts deduct it.

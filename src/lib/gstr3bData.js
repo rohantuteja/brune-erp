@@ -28,6 +28,10 @@ export async function fetchGstr3bMonth(supabase, month) {
     .or('account.ilike.Tax Collected at source%,account.ilike.Tax Deducted at source%')
     .gte('entry_date', from).lt('entry_date', next).order('id').range(a, b));
 
+  const filedTcs = await supabase.from('tcs_filed').select('amount').eq('month', month).maybeSingle();
+  if (filedTcs.error && !missing(filedTcs.error)) throw new Error(filedTcs.error.message);
+  const tcsFiled = filedTcs.data ? Number(filedTcs.data.amount) : null;
+
   let trueups = [];
   const tu = await supabase.from('gateway_trueups').select('voucher_date, gst_diff').is('voided_at', null).gte('voucher_date', from).lt('voucher_date', next);
   if (tu.error && !missing(tu.error)) throw new Error(tu.error.message);
@@ -54,7 +58,7 @@ export async function fetchGstr3bMonth(supabase, month) {
   const f = file.data;
   const twoB = f ? { source: f.source, fileName: f.file_name, gstin: f.gstin, period: f.period, generatedOn: f.generated_on, docs: f.docs || [], warnings: f.warnings || [], checks: [], uploadedBy: f.uploaded_by_name, uploadedAt: f.uploaded_at } : null;
   const monthRow = readRow(rows.find(x => x.month === month)), prevRow = readRow(rows.find(x => x.month === prevMonth(month)));
-  return { gst, wholesale, bills, vendors, ledgerInput, tcsRows, trueups, ownGstin, twoB, monthRow, prevRow, storeMissing, handled, ledgerChoices: lc };
+  return { gst, wholesale, bills, vendors, ledgerInput, tcsRows, tcsFiled, trueups, ownGstin, twoB, monthRow, prevRow, storeMissing, handled, ledgerChoices: lc };
 }
 
 const fail = (error) => { if (error) throw new Error(error.message); };

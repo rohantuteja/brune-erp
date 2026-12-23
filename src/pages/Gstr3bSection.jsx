@@ -502,9 +502,9 @@ export function Gstr3bView({ r, months, month, onMonth, onExport, loading, error
             </Collapsible>
           </Section>
 
-          <Section n="3" title="TCS and TDS deducted by Myntra" caption="From the settlements the ERP has booked this month.">
+          <Section n="3" title="TCS and TDS deducted by Myntra" caption="TCS as Myntra filed it for the month; TDS from the settlements the ERP has booked.">
             <div className="grid grid-cols-2 gap-3 max-w-xl">
-              <StatCard label="TCS (section 52, GST)" value={inr(r.tcs.tcs, 2)} sub={`${r.tcs.tcsLines} settlement line${r.tcs.tcsLines === 1 ? '' : 's'}`} />
+              <StatCard label="TCS (section 52, GST)" value={inr(r.tcs.tcs, 2)} sub={r.tcs.filed ? 'as filed by Myntra (GSTR-2A)' : 'from payouts only: enter the GSTR-2A figure on Accounting'} />
               <StatCard label="TDS (section 194-O, income tax)" value={inr(r.tcs.tds, 2)} sub="not a GST item" />
             </div>
             <div className="text-xs text-stone-600 leading-relaxed">Myntra pays the TCS it collected to the government and reports it, so it should appear as a credit in your electronic <b>cash</b> ledger on the portal. Compare the two. How it reaches your return is for your accountant: this screen does not count it as a payment of tax.</div>
@@ -577,7 +577,7 @@ export default function Gstr3bSection({ showToast }) {
 
   const r = useMemo(() => fresh ? buildGstr3b({
     month, gst: buildGstReport({ month, ...fresh.gst }), ownGstin: fresh.ownGstin, bills: fresh.bills, vendors: fresh.vendors,
-    ledgerInput: fresh.ledgerInput, trueups: fresh.trueups, tcsRows: fresh.tcsRows, twoB, opening, openingLabel: resolved.text, handled: fresh.handled, wholesale: fresh.wholesale,
+    ledgerInput: fresh.ledgerInput, trueups: fresh.trueups, tcsRows: fresh.tcsRows, tcsFiled: fresh.tcsFiled, twoB, opening, openingLabel: resolved.text, handled: fresh.handled, wholesale: fresh.wholesale,
   }) : null, [fresh, month, twoB, opening, resolved.text]);
 
   const exportXlsx = () => { try { downloadXlsx(gstr3bFileName(r), buildGstr3bSheets(r)); } catch (err) { showToast?.(`Could not make the Excel file: ${err.message}`, 'error'); } };

@@ -221,6 +221,28 @@ function OrderLink({ o }) {
   );
 }
 
+// Store credit a customer got beyond what they were due, left with them as goodwill. Two presses; then that order alone is worked out again.
+function GoodwillButton({ order, amount, onDone, showToast }) {
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const record = async () => {
+    if (!sure) { setSure(true); return; }
+    setBusy(true);
+    const { error } = await supabase.rpc('ledger_goodwill_record', { p_order: order });
+    if (error) { showToast?.(`Could not record it: ${error.message}`, 'error'); setBusy(false); setSure(false); return; }
+    const res = await supabase.functions.invoke('accounting-ledger', { body: { action: 'orders', orders: [order] } });
+    if (res.error || res.data?.error || res.data?.busy) showToast?.('Recorded. The order updates at the next Refresh now.');
+    else showToast?.(`${order}: recorded as goodwill`);
+    setBusy(false); setSure(false);
+    await onDone();
+  };
+  return (
+    <button type="button" onClick={record} disabled={busy} className={`ml-1.5 mb-1 text-[11px] px-2 py-1 rounded border disabled:opacity-50 ${sure ? 'bg-stone-900 text-white border-stone-900' : 'bg-white border-amber-300 text-amber-900 hover:border-stone-500'}`}>
+      {busy ? 'Recording…' : sure ? `Confirm: ${inr(amount, 2)} as goodwill` : 'Record as goodwill'}
+    </button>
+  );
+}
+
 function OrderRow({ o, open, onToggle }) {
   return (
     <>
@@ -472,10 +494,13 @@ export default function LedgerSection({ showToast }) {
                 {attention.map(o => {
                   const ex = exceptionOf(o);
                   return (
-                    <button key={o.order_name} type="button" onClick={() => findOrder(o.order_name)} className="block w-full text-left text-xs text-amber-900 hover:bg-amber-100/60 rounded px-1.5 py-1">
-                      <span className="font-mono font-medium">{o.order_name}</span>{' · '}{ex ? EXCEPTION_LABEL[ex.type] || ex.type : 'check'}{ex ? ` · ${inr(Math.abs(ex.amount), 2)}` : ''}
-                      {ex && <div className="text-amber-800/80 mt-0.5">{ex.reason}</div>}
-                    </button>
+                    <div key={o.order_name}>
+                      <button type="button" onClick={() => findOrder(o.order_name)} className="block w-full text-left text-xs text-amber-900 hover:bg-amber-100/60 rounded px-1.5 py-1">
+                        <span className="font-mono font-medium">{o.order_name}</span>{' · '}{ex ? EXCEPTION_LABEL[ex.type] || ex.type : 'check'}{ex ? ` · ${inr(Math.abs(ex.amount), 2)}` : ''}
+                        {ex && <div className="text-amber-800/80 mt-0.5">{ex.reason}</div>}
+                      </button>
+                      {isAdmin && ex?.type === 'store_credit_differs' && Number(ex.amount) > 0 && <GoodwillButton order={o.order_name} amount={ex.amount} onDone={load} showToast={showToast} />}
+                    </div>
                   );
                 })}
                 {attentionOutside > 0 && (
