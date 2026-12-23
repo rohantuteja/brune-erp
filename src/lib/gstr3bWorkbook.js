@@ -68,7 +68,7 @@ export function buildGstr3bSheets(r) {
       ] : [['Input credit in your books (not checked against GSTR-2B)', 'Books', ...rows3(r.itc.books.total)]]),
       ['4(C) Net ITC claimable this month', T ? 'GSTR-2B' : 'Books (not checked)', ...rows3(C)],
       [],
-      [b('TCS and TDS deducted by Myntra (from the settlements)')],
+      [b('TCS and TDS deducted by Myntra (on this month\'s sales, less returns)')],
       ['TCS collected under section 52: compare with the TCS credit in the portal\'s electronic cash ledger', m(r.tcs.tcs)],
       ['TDS deducted under section 194-O: an income-tax item, not GST', m(r.tcs.tds)],
       [],

@@ -227,3 +227,53 @@ test('the fingerprint of an order\'s payouts ignores order and key order but not
   const viaJson = JSON.parse(JSON.stringify(a));       // what comes back from jsonb
   assert.equal(settlementFingerprint([viaJson]), settlementFingerprint([a]));
 });
+
+// From November the TCS and TDS are booked on the order when it is sold (WITHHOLDING_FROM), not when Myntra pays.
+const nov = (name: string, extra: Partial<Facts> = {}) => order(name, { saleDate: '2026-11-12', ...extra });
+const sum = (l: ReturnType<typeof buildOrderLedger>, account: string, voucher?: string) =>
+  Math.round(l.entries.filter(e => e.account === account && (!voucher || e.voucher === voucher)).reduce((s, e) => s + e.debit - e.credit, 0) * 100) / 100;
+const TCS = 'Tax Collected at source 26-27', TDS = 'Tax Deducted at source 26-27';
+
+test('November: an unpaid order already carries its TCS and TDS, on the sale date', () => {
+  const l = buildOrderLedger(nov('N1'), { cutoff: CUTOFF });
+  assert.equal(sum(l, TCS), 6.31);
+  assert.equal(sum(l, TDS), 1.26);
+  assert.equal(l.entries.find(e => e.account === TCS)!.date, '2026-11-12');
+  assert.equal(l.net, 1318.43);
+  assert.deepEqual(l.exceptions.map(e => e.type), ['awaiting_settlement']);
+});
+
+test('November: the payout does not book the TCS and TDS a second time, and the order nets to zero', () => {
+  const l = buildOrderLedger(nov('N2', { myntraSettlements: [forward47] }), { cutoff: CUTOFF });
+  assert.equal(sum(l, TCS, 'settlement'), 0.01);          // only the stray paisa of Myntra's three decimals
+  assert.equal(sum(l, TCS), 6.32);
+  assert.equal(sum(l, TDS), 1.26);
+  assert.equal(sum(l, TDS, 'settlement'), 0);
+  assert.equal(l.net, 0);
+  assert.equal(l.status, 'complete');
+});
+
+test('November: a credit note gives the TCS and TDS back on its date, whether or not Myntra has paid or taken anything', () => {
+  const credit = { kind: 'customer' as const, date: '2026-12-04', goodsReturned: 1326, uc: { doc: 'ISR9', goods: 1326, codFee: 0 } };
+  const unpaid = buildOrderLedger(nov('N3', { returns: [credit] }), { cutoff: CUTOFF });
+  assert.equal(sum(unpaid, TCS), 0);
+  assert.equal(sum(unpaid, TDS), 0);
+  assert.equal(unpaid.status, 'complete');
+  const paidAndTaken = buildOrderLedger(nov('N3', { myntraSettlements: [both58], returns: [credit] }), { cutoff: CUTOFF });
+  assert.equal(sum(paidAndTaken, TCS), 0);
+  assert.equal(sum(paidAndTaken, TDS), 0);
+  assert.equal(paidAndTaken.status, 'complete');
+});
+
+test('November: money taken back before the parcel is in leaves the sale\'s TCS until the credit note', () => {
+  const l = buildOrderLedger(nov('N4', { myntraSettlements: [both58] }), { cutoff: CUTOFF });
+  assert.equal(sum(l, TCS), 6.31);
+  assert.deepEqual(l.exceptions.map(e => e.type), ['awaiting_return']);
+});
+
+test('October orders keep TCS and TDS on the payout', () => {
+  const unpaid = buildOrderLedger(order('O1'), { cutoff: CUTOFF });
+  assert.equal(sum(unpaid, TCS), 0);
+  const paid = buildOrderLedger(order('O1', { myntraSettlements: [forward47] }), { cutoff: CUTOFF });
+  assert.equal(sum(paid, TCS, 'settlement'), 6.32);
+});
