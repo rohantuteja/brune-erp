@@ -184,3 +184,11 @@ test('an advance whose invoice carries a discount says the invoice is paid in fu
   assert.match(a.items[0], /= ₹89,019\.00 paid towards invoice SVF\/26-27\/306.*The other ₹42\.00 is a discount the supplier allowed: the invoice is paid in full\./);
   assert.doesNotMatch(a.items[0], /still to pay/);
 });
+
+test('a month without an electricity journal asks for one, without stopping the file', () => {
+  const missing = buildChecklist({ ...good(), electricityEntered: false });
+  assert.equal(step(missing, 'electricity').status, 'todo');
+  assert.match(step(missing, 'electricity').detail, /debit Electricity Expenses, credit Rent Payable/);
+  assert.equal(missing.ready, true);
+  assert.equal(step(buildChecklist({ ...good(), electricityEntered: true }), 'electricity').status, 'done');
+});

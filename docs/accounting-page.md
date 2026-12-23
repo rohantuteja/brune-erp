@@ -105,9 +105,10 @@ Built after the owner's go ("build the purchase vouchers and the payments"; numb
   / Cr `Salary Payable`: a month's salary is what the bank shows paid to `Salary Payable` from the 25th of the month to the 24th of the next (month-end advances, then the payments of the first
   weeks; this matches the accountant's books for September to November). Without any such payment the file waits for the statement; the page notes when the statement stops short of the 24th. `app_settings.salary_expense`
   = `{"2026-10": amount}` exists only as an override); **rent** (Dr `Rent Sector 63 Noida` / Cr `Rent Payable`, ₹18,000 a month: the figure of his September journal #300927 and the Rent Payable he closed September
-  with; `app_settings.rent_monthly` replaces it if the lease changes; the Accounting page shows a note saying where the figure comes from). **The landlord's payment** (bank bucket `Rent Payable`) clears the month's
-  rent on Rent Payable and books everything above it to `Electricity Expenses`, as he split his 6 Sep payment ("RentnEB", ₹25,512 = ₹18,000 + ₹7,512): October's ₹30,724 on 10 Oct is ₹18,000 + ₹12,724
-  (`buildBooks`, `rentMonthly`; a note says so; the director's residence rent `Rent - Director Resident` is a direct expense and is not split). Rent Payable ends October at ₹18,000 Cr as in his books. October: GST output ₹32,210 (the same ₹32,210.01 as the GST
+  with; `app_settings.rent_monthly` replaces it if the lease changes; the Accounting page shows a note saying where the figure comes from). **The landlord's payment** (bank bucket `Rent Payable`) only clears Rent Payable:
+  he is paid the following month for what was accrued at the end of the month before (the November books: ₹45,172 paid on 11 Nov cleared the 31 Oct accruals), so splitting it into rent
+  and electricity booked the electricity twice. The month's electricity is an own journal (Dr `Electricity Expenses` / Cr `Rent Payable`) entered from the bill; the checklist asks for it
+  without blocking the file. A charge on the founder's card that a person filed under an expense heading, with no supplier to be found, is booked to that heading in the card journal. Rent Payable ends October at ₹18,000 Cr as in his books. October: GST output ₹32,210 (the same ₹32,210.01 as the GST
   view), GST input ₹1,17,196 (the ₹517.50 parked on the not-in-2A ledger is not claimed). Still the accountant's own (periodic, not monthly): depreciation, the audit fee, wholesale.
 - Not in the file yet: the stock journals and the month-end stock correction (they wait for the accountant's Stock Summary at 30 Sep), and the opening bills of the orders sold before October.
 
