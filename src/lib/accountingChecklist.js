@@ -160,6 +160,11 @@ export function buildChecklist(d) {
       : { id: 'monthend', title: `${plural(me.journals, 'month-end journal')} made: GST into the credit ledger, salary, rent`, status: 'done', detail: (me.notes || []).join(' ') || 'As the accountant booked them in September, from the month\'s own figures.' });
   }
 
+  // The rent journal is made by the ERP; the electricity figure comes from the bill, so the owner enters it. The landlord's payment next month clears both.
+  if (d.electricityEntered !== undefined) add('clear', d.electricityEntered
+    ? { id: 'electricity', title: 'Electricity for the month is entered', status: 'done', detail: 'A journal in "Your own entries" books it to Electricity Expenses.' }
+    : { id: 'electricity', title: 'Electricity for the month not entered', status: 'todo', detail: `Add a journal under "Your own entries" dated ${dmy(end)}: debit Electricity Expenses, credit Rent Payable. The landlord's payment next month clears it.` });
+
   // ── 3. Clear up ──
   add('clear', d.bankUnresolved
     ? { id: 'lines', title: `${plural(d.bankUnresolved, 'bank or card line')} to decide`, status: 'todo', blocker: true, detail: 'Each needs a bucket (a Tally ledger): they cannot be left out of a file that has to balance.', link: { label: 'Bank & card', tab: 'bank' } }

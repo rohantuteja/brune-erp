@@ -5,7 +5,7 @@ import { monthBounds } from './gstReport.js';
 import { buildGstr3b } from './gstr3b.js';
 import { missingLedgers } from './accountingChecklist.js';
 import { buildBooks, findRecoveries, BOOKS } from './tallyBooks.js';
-import { MONTH_END, salaryWindow } from './tallyMonthEnd.js';
+import { salaryWindow } from './tallyMonthEnd.js';
 import { manualVouchers, wholesaleRefs } from './manualEntries.js';
 
 const missingTable = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
@@ -73,7 +73,7 @@ export async function fetchAccounting(supabase, month, today) {
   // The founder's card (one journal per statement cycle, only for the days a statement covers), the confirmed gateway true-ups, every GSTR-2B loaded (to park the input GST of a bill the
   // supplier has not filed) and the provisions the accountant booked at 30 Sep (the owner tells them; none by default).
   const cardIds = accounts.filter(a => a.kind === 'card').map(a => a.id);
-  const cardLines = cardIds.length ? await pages((a, b) => supabase.from('finance_lines').select('id, txn_date, debit, credit, status, bucket, remarks, payee, vendor_id, note').gte('txn_date', start).lt('txn_date', next).in('account_id', cardIds).order('id').range(a, b)) : [];
+  const cardLines = cardIds.length ? await pages((a, b) => supabase.from('finance_lines').select('id, txn_date, debit, credit, status, bucket, remarks, payee, vendor_id, note, kind').gte('txn_date', start).lt('txn_date', next).in('account_id', cardIds).order('id').range(a, b)) : [];
   const cardCoveredTo = accountRows.find(a => a.kind === 'card')?.periodTo ?? null;
   const tu = await supabase.from('gateway_trueups').select('id, voucher_date, invoice, lines, confirmed_at, voided_at');
   if (tu.error && !missingTable(tu.error)) throw new Error(tu.error.message);
@@ -91,7 +91,7 @@ export async function fetchAccounting(supabase, month, today) {
   const setting = async (key) => { const r = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle(); let v = r.data?.value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch { /* keep the text */ } } return v ?? null; };
   const rentSetting = Number(await setting('rent_monthly')) || null;
   const monthEndInput = { salaryNext, bankCoveredTo, rentMonthly: rentSetting, salaryOverride: (await setting('salary_expense')) || {} };
-  const books = buildBooks({ from, next, start, bills, vendors, handled, bankLines, buckets, payeeLinks: pl.data || [], cardLines, cardCoveredTo, trueups: tu.data || [], twoB: tb.data || [], provisionOpening, rentMonthly: rentSetting || MONTH_END.rent.monthly, discounts: dc.data || [], recoveries: findRecoveries({ entries, bankLines }) });
+  const books = buildBooks({ from, next, start, bills, vendors, handled, bankLines, buckets, payeeLinks: pl.data || [], cardLines, cardCoveredTo, trueups: tu.data || [], twoB: tb.data || [], provisionOpening, discounts: dc.data || [], recoveries: findRecoveries({ entries, bankLines }) });
   // His own entries (journals, wholesale invoices). A receipt from a wholesale buyer settles that buyer's invoices, oldest first.
   const me = await supabase.from('manual_entries').select('id, kind, entry_date, number, narration, lines, invoice, in_tally, voided_at').is('voided_at', null).order('entry_date').order('id');
   if (me.error && !missingTable(me.error)) throw new Error(me.error.message);
@@ -113,6 +113,7 @@ export async function fetchAccounting(supabase, month, today) {
     orders: { total: orderRows.length, waitingInvoice: orderRows.filter(o => o.status === 'waiting_invoice').length, open }, attentionAll,
     ledgerRun: run ? { finishedAt: run.finished_at, held: (run.summary?.held || []).length } : null,
     missing: missingLedgers({ used, tally }), exportedAt: null,
+    electricityEntered: own.some(e => e.entry_date >= from && e.entry_date < next && (e.lines || []).some(l => l.account === BOOKS.rent.electricity && Number(l.debit) > 0)),
     books: { unlinked: books.unlinked, problems: books.problems, notes: books.notes, advances: books.advances, unpaid: books.unpaid, tdsPending: books.tdsPending, purchases: books.summary.purchases.count, payments: books.summary.payments.count,
       provisionsMissing: books.provisionsMissing, provisionNotes: books.provisionNotes, provisions: books.vouchers.filter(v => /provision/.test(v.source)).length, parked: books.parked, card: books.summary.card },
   };
