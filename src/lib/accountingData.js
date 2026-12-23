@@ -4,8 +4,9 @@ import { pages, accountingStart } from './gstData.js';
 import { monthBounds } from './gstReport.js';
 import { buildGstr3b } from './gstr3b.js';
 import { missingLedgers } from './accountingChecklist.js';
-import { buildBooks, findRecoveries } from './tallyBooks.js';
-import { MONTH_END } from './tallyMonthEnd.js';
+import { buildBooks, findRecoveries, BOOKS } from './tallyBooks.js';
+import { MONTH_END, salaryWindow } from './tallyMonthEnd.js';
+import { manualVouchers, wholesaleRefs } from './manualEntries.js';
 
 const missingTable = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
 const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
@@ -28,7 +29,7 @@ export async function fetchAccounting(supabase, month, today) {
   const gokwikPayouts = easebuzz.filter(l => l.kind === 'gokwik_payout').length, gokwikUnproven = easebuzz.length - gokwikPayouts;
   const bankUnresolved = (await supabase.from('finance_lines').select('id', { count: 'exact', head: true }).gte('txn_date', from).lt('txn_date', next).not('status', 'in', '(matched,ignored)')).count ?? 0;
 
-  const bills = await pages((a, b) => supabase.from('vendor_invoices').select('id, vendor, vendor_id, invoice_no, invoice_date, subtotal, tax, total, tax_type, tax_rate, supplier_gstin, status, opening, kind, file_path, source, lines').neq('status', 'void').order('id').range(a, b));
+  const bills = await pages((a, b) => supabase.from('vendor_invoices').select('id, vendor, vendor_id, invoice_no, invoice_date, subtotal, tax, total, tax_type, tax_rate, supplier_gstin, status, opening, kind, file_path, source, lines, expense_ledger').neq('status', 'void').order('id').range(a, b));
   const vendors = await pages((a, b) => supabase.from('vendors').select('id, name, gstin, pan, state_code, address, pincode, booking, tally_ledger_name, expense_ledger, tds_rate, tds_ledger, tds_to_confirm').order('id').range(a, b));
   const billsReview = bills.filter(b => b.status === 'review' && !b.opening).length;
 
@@ -38,7 +39,7 @@ export async function fetchAccounting(supabase, month, today) {
   if (f.data) twoB = { docs: f.data.docs || [], warnings: [], checks: [], period: month, gstin: null };
   let toUpload = [], noCopy = [];
   // Invoices the owner said the accountant books (wholesale, or a supplier that never sent the bill): no voucher or stock entry is made from them here.
-  const hd = await supabase.from('gstr2b_handled').select('gstin, invoice_key, invoice_no');
+  const hd = await supabase.from('gstr2b_handled').select('gstin, invoice_key, invoice_no, supplier, month, note');
   if (hd.error && !missingTable(hd.error)) throw new Error(hd.error.message);
   const handled = hd.data || [];
   if (twoB) {
@@ -84,12 +85,24 @@ export async function fetchAccounting(supabase, month, today) {
   let provisionOpening = {};
   try { const v = po.data?.value; provisionOpening = typeof v === 'string' ? JSON.parse(v) : (v || {}); } catch { provisionOpening = {}; }
   // The month-end journals (GST, directors, salary, rent): the salary of a month is paid in the first days of the next, so those bank lines are read too; the rent and a salary figure the owner gives are settings.
-  const nextDay = new Date(`${next}T00:00:00Z`); nextDay.setUTCDate(nextDay.getUTCDate() + 15);
-  const salaryNext = bankIds.length ? must(await supabase.from('finance_lines').select('id, txn_date, debit').in('account_id', bankIds).eq('bucket', 'Salary Payable').eq('status', 'matched').gte('txn_date', next).lt('txn_date', nextDay.toISOString().slice(0, 10)).order('txn_date')) : [];
+  const salaryDays = salaryWindow(from, next);
+  const salaryNext = bankIds.length ? must(await supabase.from('finance_lines').select('id, txn_date, debit').in('account_id', bankIds).eq('bucket', 'Salary Payable').eq('status', 'matched').gte('txn_date', salaryDays.from).lte('txn_date', salaryDays.to).gt('debit', 0).order('txn_date')) : [];
+  const bankCoveredTo = accountRows.filter(a => a.kind === 'bank').map(a => a.periodTo).filter(Boolean).sort().pop() ?? null;
   const setting = async (key) => { const r = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle(); let v = r.data?.value; if (typeof v === 'string') { try { v = JSON.parse(v); } catch { /* keep the text */ } } return v ?? null; };
   const rentSetting = Number(await setting('rent_monthly')) || null;
-  const monthEndInput = { salaryNext, rentMonthly: rentSetting, salaryOverride: (await setting('salary_expense')) || {} };
+  const monthEndInput = { salaryNext, bankCoveredTo, rentMonthly: rentSetting, salaryOverride: (await setting('salary_expense')) || {} };
   const books = buildBooks({ from, next, start, bills, vendors, handled, bankLines, buckets, payeeLinks: pl.data || [], cardLines, cardCoveredTo, trueups: tu.data || [], twoB: tb.data || [], provisionOpening, rentMonthly: rentSetting || MONTH_END.rent.monthly, discounts: dc.data || [], recoveries: findRecoveries({ entries, bankLines }) });
+  // His own entries (journals, wholesale invoices). A receipt from a wholesale buyer settles that buyer's invoices, oldest first.
+  const me = await supabase.from('manual_entries').select('id, kind, entry_date, number, narration, lines, invoice, in_tally, voided_at').is('voided_at', null).order('entry_date').order('id');
+  if (me.error && !missingTable(me.error)) throw new Error(me.error.message);
+  const own = me.data || [];
+  const buyers = new Set(own.filter(r => r.kind === 'wholesale_sale').map(r => r.invoice?.party));
+  const refs = wholesaleRefs(own, bankLines.filter(l => l.status === 'matched' && Number(l.credit) > 0 && buyers.has(l.bucket))
+    .map(l => ({ lineId: l.id, party: l.bucket, date: l.txn_date, amount: Number(l.credit), number: `ERP/RC/2627/${String(l.id).padStart(5, '0')}` })));
+  for (const v of books.vouchers) if (v.type === 'receipt' && refs.has(v.lineId)) v.billRefs = refs.get(v.lineId);
+  const manual = manualVouchers(own, { from, next });
+  books.vouchers.push(...manual);
+
   const used = [
     ...entries.map(e => e.account),
     ...books.vouchers.flatMap(v => [...v.lines, ...(v.itemLines || [])].map(l => l.account)),
@@ -103,7 +116,10 @@ export async function fetchAccounting(supabase, month, today) {
     books: { unlinked: books.unlinked, problems: books.problems, notes: books.notes, advances: books.advances, unpaid: books.unpaid, tdsPending: books.tdsPending, purchases: books.summary.purchases.count, payments: books.summary.payments.count,
       provisionsMissing: books.provisionsMissing, provisionNotes: books.provisionNotes, provisions: books.vouchers.filter(v => /provision/.test(v.source)).length, parked: books.parked, card: books.summary.card },
   };
-  return { checklistInput, entries, orders, tally, books, vendors, monthEndInput, bounds: { from, next } };
+  return { checklistInput, entries, orders, tally, books, vendors, monthEndInput, bounds: { from, next }, manual, handled: handled.filter(h => h.month === month),
+    ledgerNames: [...new Set([...tally.map(t => t.name), ...buckets.filter(b => b.kind !== 'ignore' && b.name !== BOOKS.purchaseGroup).map(b => b.name)])].sort((a, b) => a.localeCompare(b)),
+    buyers: [...new Set([...tally.filter(t => t.under === 'Sundry Debtors').map(t => t.name), ...buyers])].sort((a, b) => a.localeCompare(b)),
+    lastInvoices: own.filter(r => r.kind === 'wholesale_sale').map(r => r.invoice) };
 }
 
 /** The accountant created or renamed these ledgers in Tally: they stop blocking the file. Returns how many moved. */

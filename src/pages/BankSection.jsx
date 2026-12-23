@@ -7,11 +7,12 @@ import { sortRows, clampPage, pageSizeOf } from '../lib/analyticsKit';
 import { effectiveRange, statusCounts, payeeGroups, bucketTotals, signed, toBase64, originOf, noteWordsOf, moveText } from '../lib/financeView';
 import { DateRange, Pagination, Collapsible, SortTh, StatCard, FilterChips, Pills, EmptyState, downloadCsv, useUrlParams, wideScreen } from '../components/AnalyticsKit';
 import { useDeleteFlow, DeleteButton, DeletionLog } from '../components/UploadDelete';
+import { HeadingForm, RulesPanel } from './BankHeadings';
 import { RefreshCw, Upload, FileSpreadsheet, Search, X, Download, Info, Landmark, Tags, ListChecks, CheckCircle2, AlertCircle, Undo2, Check, History, StickyNote } from 'lucide-react';
 
 // Analytics → Bank & card (admin only). Upload the bank statement (Excel), the credit card statement (PDF), GoKwik's
 // settlement report (CSV) and Myntra's settlement report (Excel or CSV); every line is matched to what it is, and the rest is filed by a person under a bucket.
-// Rules and design: docs/bank-reconciliation.md. Nothing here posts to Tally.
+// Rules and design: docs/bank-reconciliation.md. The Accounting page turns the lines into the Tally file.
 
 const START_DATE = '2026-10-01';       // app_settings.accounting_start_date: the books before it are closed
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -484,6 +485,8 @@ export default function BankSection({ showToast }) {
   const [working, setWorking] = useState(false);
   const [bulkBucket, setBulkBucket] = useState('');
   const [notes, setNotes] = useState([]);
+  const [rules, setRules] = useState([]);
+  const [ledgers, setLedgers] = useState([]);                      // the Tally ledgers, for a new heading
   const [rememberPayee, setRememberPayee] = useState(false);       // remembering is always the owner's explicit choice
   const [rememberNote, setRememberNote] = useState(false);
   const [preview, setPreview] = useState(null);                    // what remembering would move: { loading } | { count, amount, lines } | { error }
@@ -491,7 +494,7 @@ export default function BankSection({ showToast }) {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const [acc, bk, st, gc, gl, gr, nr, mr] = await Promise.all([
+      const [acc, bk, st, gc, gl, gr, nr, mr, ru, tl] = await Promise.all([
         supabase.from('finance_accounts').select('id, name, kind, holder').order('name'),
         supabase.from('finance_buckets').select('name, kind, needs_bill, note, sort').order('sort'),
         supabase.from('finance_statements').select('id, account_id, filename, period_from, period_to, opening, closing, line_count, new_lines, duplicate_lines, checks, uploaded_by_name, uploaded_at').order('uploaded_at', { ascending: false }),
@@ -500,6 +503,8 @@ export default function BankSection({ showToast }) {
         supabase.rpc('gokwik_reports'),
         supabase.from('finance_note_rules').select('note, bucket, origin').order('note'),
         supabase.rpc('myntra_reports'),
+        supabase.from('finance_rules').select('id, match_type, pattern, bucket, created_by_name').order('pattern'),
+        supabase.from('tally_ledgers').select('name, under').order('name'),
       ]);
       for (const r of [acc, bk, st]) if (r.error) throw new Error(r.error.message);
       const all = [];
@@ -516,6 +521,8 @@ export default function BankSection({ showToast }) {
       setGokwikReports(gr.error ? [] : gr.data || []);
       setMyntraReports(mr.error ? [] : mr.data || []);
       setNotes(nr.error ? [] : nr.data || []);
+      setRules(ru.error ? [] : ru.data || []);
+      setLedgers(tl.error ? [] : tl.data || []);
     } catch (err) {
       setError('Could not load the bank lines'); showToast?.('Could not load the bank lines', 'error');
     }
@@ -618,6 +625,24 @@ export default function BankSection({ showToast }) {
     if (!ok) throw new Error(`the note word is removed, but re-matching failed: ${json.error || 'unknown error'}`);
     return { note, moved: json.moved || 0 };
   }, ({ note, moved }) => `Removed “${note}”${moved ? `; ${moved} open line${moved === 1 ? '' : 's'} moved` : ''}`);
+  const addHeading = async ({ name, kind, group, needsBill }) => {
+    setWorking(true);
+    let ok = false;
+    try {
+      const { data, error: e } = await supabase.rpc('finance_bucket_add', { p_name: name, p_kind: kind, p_group: group, p_needs_bill: needsBill });
+      if (e) throw new Error(e.message);
+      ok = true; showToast?.(`Added “${data || name}”`, 'success'); await load();
+    } catch (err) { showToast?.(`Could not add it: ${err.message || err}`, 'error'); }
+    setWorking(false);
+    return ok;
+  };
+  const removeRule = (rule) => act(async () => {
+    const { error: e } = await supabase.rpc('finance_rule_delete', { p_id: rule.id });
+    if (e) throw new Error(e.message);
+    const { ok, json } = await callImport({ action: 'rematch' });
+    if (!ok) throw new Error(`the rule is removed, but re-matching failed: ${json.error || 'unknown error'}`);
+    return { rule, moved: json.moved || 0 };
+  }, ({ rule, moved }) => `Removed the rule for ${rule.pattern}${moved ? `; ${moved} open line${moved === 1 ? '' : 's'} moved` : ''}`);
   const confirmPicked = () => act(() => inChunks('finance_line_confirm', picked), n => `Confirmed ${n} line${n === 1 ? '' : 's'}`);
   const reopen = () => act(() => inChunks('finance_line_reset', picked), n => `Reopened ${n} line${n === 1 ? '' : 's'}`);
   const rematch = async () => {
@@ -655,7 +680,7 @@ export default function BankSection({ showToast }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-stone-900">Bank & card</h2>
-          <div className="text-[11px] text-stone-500">Statements are read line by line and matched to payouts, invoices and your rules. Nothing here posts to Tally yet.</div>
+          <div className="text-[11px] text-stone-500">Statements are read line by line and matched to payouts, invoices and your rules. The Accounting page turns them into the Tally file.</div>
         </div>
         <div className="shrink-0 flex gap-1.5">
           <button type="button" onClick={rematch} disabled={working || loading} className="h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500 disabled:opacity-50" title="Run the matching again with the latest payouts, invoices and rules">Re-match</button>
@@ -718,6 +743,14 @@ export default function BankSection({ showToast }) {
 
       <Collapsible id="bank-notes" title="Note words" icon={<StickyNote className="w-4 h-4 text-stone-400" />} count={notes.length} summary="what the note you type on a payment means">
         <NotesPanel notes={notes} buckets={buckets} busy={working} onSave={saveNote} onRemove={removeNote} />
+      </Collapsible>
+
+      <Collapsible id="bank-headings" title="Headings" icon={<Tags className="w-4 h-4 text-stone-400" />} count={buckets.length} summary="add one of your own">
+        <HeadingForm buckets={buckets} ledgers={ledgers} busy={working} onAdd={addHeading} />
+      </Collapsible>
+
+      <Collapsible id="bank-rules" title="Saved payee rules" icon={<ListChecks className="w-4 h-4 text-stone-400" />} count={rules.length} summary="what is filed without asking">
+        <RulesPanel rules={rules} busy={working} onRemove={removeRule} />
       </Collapsible>
 
       {byBucket.length > 0 && (

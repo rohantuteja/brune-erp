@@ -14,7 +14,7 @@
 //         needs_review (no guess, or a rule and a note disagree)  ignored (no entry needed)
 // Lines a person has decided are never touched (the caller leaves them out).
 
-import { VELOCITY_HANDLE, VELOCITY_RECHARGE_BUCKET, type TopUp } from './velocity-ledger.ts';
+import { VELOCITY_HANDLE, VELOCITY_RECHARGE_BUCKET, mayBeVelocity, type TopUp } from './velocity-ledger.ts';
 import { utrKey } from './myntra-settlement.ts';
 
 export type Line = {
@@ -34,7 +34,8 @@ export type Rule = { id: number; match_type: 'payee' | 'contains'; pattern: stri
 // a built-in one is a guess to confirm (suggested).
 export type NoteRule = { note: string; bucket: string; learned: boolean };
 // topups: what Velocity's wallet ledger says was added. notes: the owner's note list; without it the built-in words are used.
-export type Ctx = { payouts: Payout[]; invoices: VendorInvoice[]; rules: Rule[]; topups?: TopUp[]; notes?: NoteRule[] };
+// added: headings the owner made himself (finance_buckets rows that are not in BUCKETS below).
+export type Ctx = { payouts: Payout[]; invoices: VendorInvoice[]; rules: Rule[]; topups?: TopUp[]; notes?: NoteRule[]; added?: Array<{ name: string; needs_bill: boolean }> };
 export type Status = 'matched' | 'suggested' | 'needs_review' | 'ignored';
 export type Classification = {
   status: Status; kind: string; bucket: string | null; match_ref: string | null; reason: string; needs_bill: boolean; payee: string | null; rule_id: number | null; note: string | null;
@@ -57,6 +58,7 @@ export const COD_BUCKET = 'COD receivable (Velocity)';                         /
 export const RAZORPAY_BUCKET = 'Razorpay Payment Private Limited';
 export const META_BUCKET = 'Facebook India Online Services Private Limited';
 export const MYNTRA_BUCKET = 'Myntra receivable (order control)';              // Myntra's payouts: what it collected for us
+export const PERSONAL_BUCKET = 'Personal (not a company expense)';        // a card charge that makes no company entry
 export const SUSPENSE_BUCKET = 'Suspense';                                     // parked until a person decides
 
 export const BUCKETS: Bucket[] = [
@@ -103,8 +105,12 @@ export const BUCKETS: Bucket[] = [
   { name: 'CASH AT POS DELHI', kind: 'transfer', needs_bill: false, note: 'Cash deposited (your wholesale vertical): Dr ICICI Bank / Cr this ledger' },
   { name: 'Cash', kind: 'transfer', needs_bill: false, note: 'Cash withdrawn from the bank: Dr Cash / Cr ICICI Bank' },
   { name: 'FDR (022510011444)', kind: 'transfer', needs_bill: false, note: 'The sweep FD: money moved between the current account and the FD (reverse sweep, sweep out, closure proceeds): Dr ICICI Bank / Cr this ledger when it comes in' },
-  { name: 'Wholesale (accountant books)', kind: 'ignore', needs_bill: false, note: 'Your wholesale business (Aggarwal Traders, Wakum India): the accountant books it in his own books, the ERP makes no entry' },
+  { name: 'Wholesale (accountant books)', kind: 'ignore', needs_bill: false, note: 'Not used from 23 Dec 2026: the ERP books wholesale too. Only the October lines the accountant booked sit here' },
+  { name: 'Income Tax Refund Receivable 2025-26', kind: 'asset', needs_bill: false, note: 'An income tax refund arriving in the bank: Dr ICICI Bank / Cr this ledger' },
+  { name: 'Interest on FDRs', kind: 'income', needs_bill: false, note: 'Interest the bank pays on the fixed deposit' },
+  { name: 'GST Credit Ledger Delhi', kind: 'asset', needs_bill: false, note: 'The surrendered Delhi registration: nothing new should land here' },
   { name: 'Sewing Machine GST', kind: 'asset', needs_bill: true, note: 'A machine is a fixed asset. Other machines need their own ledger: tell me which' },
+  { name: PERSONAL_BUCKET, kind: 'ignore', needs_bill: false, note: 'A charge on your card that is not the company\'s: no entry is made. A payment from the company bank cannot go here' },
   { name: SUSPENSE_BUCKET, kind: 'review', needs_bill: false, note: 'Parked until a person decides (Unsecured Loans From Directors when it is a director)' },
 ];
 const BUCKET_NAMES = new Set(BUCKETS.map(b => b.name));
@@ -195,15 +201,17 @@ export const MERCHANTS: Array<[RegExp, string, string, ('bank' | 'card')?]> = [
 ];
 const merchantFor = (remarks: string, account: 'bank' | 'card') => MERCHANTS.find(([re, , , only]) => re.test(remarks) && (!only || only === account));
 
-function result(c: Partial<Classification> & Pick<Classification, 'status' | 'kind' | 'reason'>, payee: string | null): Classification {
+function result(c: Partial<Classification> & Pick<Classification, 'status' | 'kind' | 'reason'>, payee: string | null, added?: Map<string, boolean>): Classification {
   const bucket = c.bucket ?? null;
-  if (bucket && !BUCKET_NAMES.has(bucket)) throw new Error(`unknown bucket: ${bucket}`);
-  return { bucket, match_ref: null, needs_bill: needsBill(bucket), payee, rule_id: null, note: null, ...c };
+  if (bucket && !BUCKET_NAMES.has(bucket) && !added?.has(bucket)) throw new Error(`unknown bucket: ${bucket}`);
+  return { bucket, match_ref: null, needs_bill: needsBill(bucket) || !!(bucket && added?.get(bucket)), payee, rule_id: null, note: null, ...c };
 }
 
 export function classify(lines: Line[], ctx: Ctx): Map<string, Classification> {
   const out = new Map<string, Classification>();
   const paired = new Set<string>();
+  const added = new Map((ctx.added ?? []).map(b => [b.name, b.needs_bill]));
+  const known = (name: string) => BUCKET_NAMES.has(name) || added.has(name);
   const notes = new Map<string, NoteRule>((ctx.notes ?? Object.entries(NOTE_BUCKET).map(([note, bucket]) => ({ note, bucket, learned: false }))).map(n => [n.note, n]));
 
   // 1. Pairs that cancel out. A bank return credit looks back for the payment it undoes; a card reversal for its charge.
@@ -291,32 +299,35 @@ export function classify(lines: Line[], ctx: Ctx): Map<string, Classification> {
       continue;
     }
 
-    if (l.account_kind === 'bank' && l.debit > 0 && VELOCITY_HANDLE.test(l.remarks)) {
-      const t = topupFor(l.debit, l.txn_date);
+    // A payment naming Velocity, or one through a Cashfree handle that Velocity's own wallet ledger proves. A Cashfree handle alone names
+    // nobody (any company is paid through it): without the proof it falls through to what the entry says.
+    const velocityTopUp = l.account_kind === 'bank' && l.debit > 0 && mayBeVelocity(l.remarks) ? topupFor(l.debit, l.txn_date) : undefined;
+    if (l.account_kind === 'bank' && l.debit > 0 && (velocityTopUp || VELOCITY_HANDLE.test(l.remarks))) {
+      const t = velocityTopUp;
       done(t ? result({ status: 'matched', kind: 'velocity_recharge', bucket: VELOCITY_RECHARGE_BUCKET, match_ref: `Wallet recharge ${t.at}`, reason: `Velocity's wallet ledger shows ₹${t.amount.toFixed(2)} added on ${t.date}: this payment funded it` }, payee)
         : result({ status: 'suggested', kind: 'velocity_recharge', bucket: VELOCITY_RECHARGE_BUCKET, reason: "A payment to a Velocity wallet handle with no matching top-up in Velocity's ledger yet: upload the ledger report that covers it" }, payee));
       continue;
     }
 
     // 3. The owner's rules and the note he typed. The note says what the payment was for, the rule says who was paid.
-    const rule = ctx.rules.find(r => (r.match_type === 'payee' ? !!payee && payee === r.pattern : l.remarks.toLowerCase().includes(r.pattern.toLowerCase())) && BUCKET_NAMES.has(r.bucket));
+    const rule = ctx.rules.find(r => (r.match_type === 'payee' ? !!payee && payee === r.pattern : l.remarks.toLowerCase().includes(r.pattern.toLowerCase())) && known(r.bucket));
     const noteRule = l.account_kind === 'bank' && note ? notes.get(note) : undefined;
-    const fromNote = noteRule && BUCKET_NAMES.has(noteRule.bucket) ? noteGuess(noteRule, l) : null;
+    const fromNote = noteRule && known(noteRule.bucket) ? noteGuess(noteRule, l) : null;
     if (rule && fromNote && fromNote.bucket !== rule.bucket) {
       // Two signals, two answers: nothing moves silently. The note is the more specific of the two, so it is the one shown as the pick.
       done(result({ status: 'needs_review', kind: 'conflict', bucket: fromNote.bucket, rule_id: rule.id,
-        reason: `Your rule sends ${describeRule(rule)} to ${rule.bucket}, but the note "${note}" on this payment means ${fromNote.bucket}: choose one` }, payee));
+        reason: `Your rule sends ${describeRule(rule)} to ${rule.bucket}, but the note "${note}" on this payment means ${fromNote.bucket}: choose one` }, payee, added));
       continue;
     }
     if (rule) {
       done(result({ status: 'matched', kind: 'rule', bucket: rule.bucket, rule_id: rule.id,
-        reason: `Your rule: ${describeRule(rule)} go to ${rule.bucket}${fromNote ? `, and the note "${note}" agrees` : ''}` }, payee));
+        reason: `Your rule: ${describeRule(rule)} go to ${rule.bucket}${fromNote ? `, and the note "${note}" agrees` : ''}` }, payee, added));
       continue;
     }
 
     // 4. Built-in guesses.
     if (l.account_kind === 'bank') {
-      if (fromNote) { done(result({ status: fromNote.status, kind: 'note', bucket: fromNote.bucket, reason: fromNote.reason }, payee)); continue; }
+      if (fromNote) { done(result({ status: fromNote.status, kind: 'note', bucket: fromNote.bucket, reason: fromNote.reason }, payee, added)); continue; }
       const m = merchantFor(l.remarks, 'bank');
       if (m && (l.debit > 0 || /RAZORPAY/i.test(l.remarks))) { done(result({ status: 'suggested', kind: 'merchant', bucket: m[1], reason: m[2] }, payee)); continue; }
       if (l.debit > 0 && has(l.remarks, /\bchgs?\b|charges|^GIB\//i)) { done(result({ status: 'suggested', kind: 'bank_charge', bucket: 'Bank Charges', reason: 'Looks like a bank charge (or the GST on one)' }, payee)); continue; }

@@ -4,8 +4,8 @@
 //   GST output   Dr IGST OUTPUT UP / CGST Output UP / SGST Output UP (what the month's sales and returns left on them) / Cr GST Credit Ledger UP, rounded to the rupee, the paise on ROUND OFF.
 //   GST input    Dr GST Credit Ledger UP / Cr IGST Input UP / CGST Input UP / SGST Input UP (what the month's bills, payouts and corrections left on them), the same way.
 //   Directors    Dr Director Salary / Cr each director's payable: ₹50,000 each, every month of his year (his Trial Balance: ₹3,00,000 each over the six months).
-//   Staff salary Dr Salary Expenses / Cr Salary Payable: the month's salary is paid in the first days of the NEXT month (September's ₹1,36,124 was paid on 3-10 October, to the rupee),
-//                so the amount is what the bank statement shows paid to Salary Payable in the first 15 days of the next month, or a figure the owner gives.
+//   Staff salary Dr Salary Expenses / Cr Salary Payable: a month's salary is what the bank shows paid to Salary Payable from the 25th of the month to the 24th of the next (advances at the
+//                month end, then the payments of the first weeks: checked to the rupee against the accountant's books for September to November), or a figure the owner gives.
 //   Rent         Dr Rent Sector 63 Noida / Cr Rent Payable: ₹18,000 a month, the amount of his September journal #300927 and of the Rent Payable he closed September with (the
 //                landlord's payment of 6 Sep, ₹25,512, was ₹18,000 rent + ₹7,512 electricity; October's, ₹30,724, is read the same way by `buildBooks`). `app_settings.rent_monthly`
 //                replaces the figure if the lease changes.
@@ -19,7 +19,7 @@ export const MONTH_END = {
   outputs: ['IGST OUTPUT UP', 'CGST Output UP', 'SGST Output UP'],
   inputs: ['IGST Input  UP', 'CGST Input UP', 'SGST Input UP'],
   directors: { expense: 'Director Salary', payables: [{ account: 'Director Salary Payable- Rohan Tuteja', amount: 50000 }, { account: 'Director Salary Payable- Adrija Halder', amount: 50000 }] },
-  salary: { expense: 'Salary Expenses', payable: 'Salary Payable', bucket: 'Salary Payable', windowDays: 15 },
+  salary: { expense: 'Salary Expenses', payable: 'Salary Payable', bucket: 'Salary Payable', fromDay: 25, toDay: 24 },
   rent: { expense: 'Rent Sector 63 Noida', payable: 'Rent Payable', monthly: 18000 },
 };
 
@@ -44,7 +44,11 @@ function gstSide(rows, creditLedgerIsDebit) {
  * @param salaryOverride { 'YYYY-MM': amount }   rentMonthly  number   directors  [{ account, amount }] (default: the table above)
  * @returns { journals, missing: [text], notes: [text] }
  */
-export function monthEndJournals({ from, next, totals = {}, salaryNext = [], salaryOverride = {}, rentMonthly = null, directors = MONTH_END.directors.payables }) {
+export function salaryWindow(from, next) {
+  return { from: `${from.slice(0, 7)}-${MONTH_END.salary.fromDay}`, to: `${next.slice(0, 7)}-${MONTH_END.salary.toDay}` };
+}
+
+export function monthEndJournals({ from, next, totals = {}, salaryNext = [], salaryOverride = {}, rentMonthly = null, directors = MONTH_END.directors.payables, bankCoveredTo = null }) {
   const month = from.slice(0, 7), last = shift(next, -1), ym = month.replace('-', '').slice(2);
   const out = [], missing = [], notes = [];
   const net = (a, side) => r2(side === 'credit' ? (totals[a]?.credit || 0) - (totals[a]?.debit || 0) : (totals[a]?.debit || 0) - (totals[a]?.credit || 0));
@@ -67,13 +71,16 @@ export function monthEndJournals({ from, next, totals = {}, salaryNext = [], sal
   const dsum = r2(directors.reduce((s, d) => s + d.amount, 0));
   out.push(journal(`directors|${month}`, "directors' salary", last, `ERP/SL/2627/DIR${ym}`, `Directors' salary for ${month}`, [{ account: MONTH_END.directors.expense, debit: dsum, credit: 0 }, ...directors.map(d => ({ account: d.account, debit: 0, credit: d.amount }))]));
 
-  // Staff salary: the override, else what the bank paid on the first days of the next month.
+  // Staff salary: the override, else what the bank paid from the 25th of the month to the 24th of the next.
   const paid = r2(salaryNext.reduce((s, l) => s + Number(l.debit || 0), 0));
   const over = Number(salaryOverride?.[month]) || 0;
   const salary = over || paid;
-  if (salary > 0) out.push(journal(`salary|${month}`, 'staff salary', last, `ERP/SL/2627/SAL${ym}`, over ? `Salary for ${month} (the amount the owner gave)` : `Salary for ${month}: ${salaryNext.length} payment${salaryNext.length === 1 ? '' : 's'} made in the first days of ${next.slice(0, 7)}`,
+  const win = salaryWindow(from, next);
+  const day = (d) => `${Number(d.slice(8, 10))} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(d.slice(5, 7)) - 1]}`;
+  if (salary > 0) out.push(journal(`salary|${month}`, 'staff salary', last, `ERP/SL/2627/SAL${ym}`, over ? `Salary for ${month} (the amount the owner gave)` : `Salary for ${month}: ${salaryNext.length} payment${salaryNext.length === 1 ? '' : 's'} made from ${day(win.from)} to ${day(win.to)}`,
     [{ account: MONTH_END.salary.expense, debit: salary, credit: 0 }, { account: MONTH_END.salary.payable, debit: 0, credit: salary }]));
-  else missing.push(`Salary for ${month}: it is paid in the first days of ${next.slice(0, 7)} (September's was paid on 3-10 October) and the bank statement uploaded ends before that. Upload the ${next.slice(0, 7)} bank statement and the ERP takes the payments from it.`);
+  else missing.push(`Salary for ${month}: no payment to Salary Payable from ${day(win.from)} to ${day(win.to)} is in the bank lines. Upload the bank statement up to ${day(win.to)} and the ERP takes the payments from it.`);
+  if (!over && salary > 0 && bankCoveredTo && bankCoveredTo < win.to) notes.push(`Salary for ${month}: the bank statement runs to ${day(bankCoveredTo)}; a salary paid up to ${day(win.to)} would still be added.`);
 
   // Rent: the monthly rent of his own September journal, unless the lease changed (`app_settings.rent_monthly`).
   const rent = Number(rentMonthly) || MONTH_END.rent.monthly;

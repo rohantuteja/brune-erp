@@ -348,8 +348,8 @@ export function buildFacts(inp: RawInputs): Built {
 // receivable"), a clearing account like a gateway's. What it then pays (net of its own fees, TCS and TDS) is matched later from its
 // settlement reports (Myntra today), so until then a sold order stays open ("awaiting settlement").
 //   - Booked on the marketplace's own order time (displayOrderDateTime, IST), like a Shopify order is booked on its order date,
-//     but never before `bookFrom` (the first day of the books): September's books had no Myntra sales, so the few
-//     orders placed before it are booked on that day.
+//     but never before `bookFrom` (the first day of the books) or the marketplace's own first booking day (marketplaces.ts):
+//     September's books had no Myntra sales and November's no Nykaa sales, so the few orders placed before are booked on that day.
 //   - The order's name is its Unicommerce invoice number (a marketplace order enters the ledger only once it is invoiced).
 //   - Myntra's own customer charge (the "GT charge") is not ours and is not on the invoice.
 
@@ -386,6 +386,8 @@ export function buildMarketplaceFacts(inp: MarketplaceInputs): Built {
   const sale = inp.uc.saleInvoice;
   const name = String(sale?.displayCode ?? (o.shippingPackages ?? []).find((p: any) => p?.invoiceDisplayCode)?.invoiceDisplayCode ?? '');
   const base: Facts = { order: name, channel: mp.id, channelRef: code, rate: 0.05, igst: true, goods: 0, codFee: 0, saleDate: istDate(Number(o.displayOrderDateTime ?? o.created)) };
+  // The first day this marketplace's sales are booked on: the books' start, or later for a marketplace that joined the books later.
+  const first = mp.bookFrom && mp.bookFrom > inp.bookFrom ? mp.bookFrom : inp.bookFrom;
   if (!name) {
     // Not invoiced yet: listed as waiting (named by its Unicommerce order code, it has no invoice number) unless it was cancelled
     // first, when there is nothing to show.
@@ -394,7 +396,7 @@ export function buildMarketplaceFacts(inp: MarketplaceInputs): Built {
     const state = placeOfSupply(null, o);
     return {
       facts: {
-        ...base, order: code, ...(state ? { state } : {}), saleDate: ordered < inp.bookFrom ? inp.bookFrom : ordered,
+        ...base, order: code, ...(state ? { state } : {}), saleDate: ordered < first ? first : ordered,
         waiting: { amount: r2(sum((o.saleOrderItems ?? []).map((i: any) => Number(i.sellingPrice ?? 0)))), paid: 0, mode: 'marketplace', inUnicommerce: true },
       },
       notes: ['waiting for the Unicommerce invoice: nothing is booked until it exists'],
@@ -413,8 +415,10 @@ export function buildMarketplaceFacts(inp: MarketplaceInputs): Built {
   if (a.shipping > 0) { notes.push(`the sale invoice has a shipping charge of ${a.shipping.toFixed(2)}; treated as part of the goods`); goods = r2(goods + a.shipping); }
   const ordered = istDate(Number(o.displayOrderDateTime ?? o.created));
   const invoiceDate = istDate(Number(sale.created));
-  const saleDate = ordered < inp.bookFrom ? inp.bookFrom : ordered;
-  if (saleDate !== ordered) notes.push(`placed on ${ordered}, before the books started: booked on ${saleDate} (the earlier months' books had no ${mp.label} sales)`);
+  const saleDate = ordered < first ? first : ordered;
+  if (saleDate !== ordered) notes.push(first === inp.bookFrom
+    ? `placed on ${ordered}, before the books started: booked on ${saleDate} (the earlier months' books had no ${mp.label} sales)`
+    : `placed on ${ordered}: booked on ${saleDate} (the books before that day were closed without ${mp.label} sales)`);
   else if (invoiceDate.slice(0, 7) !== saleDate.slice(0, 7)) notes.push(`sale booked on the order date ${saleDate}; the Unicommerce invoice ${name} is dated ${invoiceDate}, in a later month`);
 
   // ── Returns ────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { monthEndJournals, MONTH_END } from './tallyMonthEnd.js';
+import { monthEndJournals, salaryWindow, MONTH_END } from './tallyMonthEnd.js';
 
 const month = { from: '2026-10-01', next: '2026-11-01' };
 // His September figures (Day Book #100 and #300931): output 33,111.23 IGST + 1,282.06 + 1,282.06; input 141,731.95 IGST + 80.91 + 80.91.
@@ -32,11 +32,18 @@ test('staff salary: what the bank paid in the first days of the next month, or t
   const paid = [{ txn_date: '2026-11-03', debit: 17294 }, { txn_date: '2026-11-07', debit: 16200 }];
   const a = monthEndJournals({ ...month, totals: {}, salaryNext: paid });
   assert.deepEqual(lines(a.journals.find(j => j.id === 'salary|2026-10')), [['Salary Expenses', 33494, 0], ['Salary Payable', 0, 33494]]);
-  assert.match(a.journals.find(j => j.id === 'salary|2026-10').memo, /2 payments made in the first days of 2026-11/);
+  assert.match(a.journals.find(j => j.id === 'salary|2026-10').memo, /2 payments made from 25 Oct to 24 Nov/);
   const b = monthEndJournals({ ...month, totals: {}, salaryNext: paid, salaryOverride: { '2026-10': 140000 } });
   assert.equal(b.journals.find(j => j.id === 'salary|2026-10').debit, 140000);
   const c = monthEndJournals({ ...month, totals: {} });
-  assert.equal(c.journals.some(j => j.id === 'salary|2026-10'), false); assert.match(c.missing.join(' '), /Salary for 2026-10: it is paid in the first days of 2026-11/);
+  assert.equal(c.journals.some(j => j.id === 'salary|2026-10'), false); assert.match(c.missing.join(' '), /Salary for 2026-10: no payment to Salary Payable from 25 Oct to 24 Nov/);
+});
+
+test('salary window: from the 25th of the month to the 24th of the next, and a note while the statement stops short', () => {
+  assert.deepEqual(salaryWindow('2026-11-01', '2026-12-01'), { from: '2026-11-25', to: '2026-12-24' });
+  const a = monthEndJournals({ from: '2026-11-01', next: '2026-12-01', totals: {}, salaryNext: [{ txn_date: '2026-11-30', debit: 1000 }, { txn_date: '2026-12-08', debit: 20000 }, { txn_date: '2026-12-19', debit: 4000 }], bankCoveredTo: '2026-12-22' });
+  assert.equal(a.journals.find(j => j.id === 'salary|2026-11').debit, 25000);
+  assert.match(a.notes.join(' '), /bank statement runs to 22 Dec; a salary paid up to 24 Dec/);
 });
 
 test('rent: ₹18,000 a month from his own September journal; the setting replaces it; it never blocks the file', () => {

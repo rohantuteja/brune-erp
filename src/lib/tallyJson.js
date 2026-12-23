@@ -7,12 +7,13 @@
 // Nothing here talks to Tally. Pure functions, tested without a database.
 import { groupOrderVouchers, accountTotals } from './tallyVouchers.js';
 import { BOOKS } from './tallyBooks.js';
+import { WHOLESALE } from './manualEntries.js';
 
 export const TALLY = {
   gstin: '09AALCR1014K1ZB', state: 'Uttar Pradesh', registration: 'Uttar Pradesh Registration',
   // The voucher types as his Tally has them (its master export, 22 Dec 2026). There is NO type called "Purchase": Tally's own purchase type is renamed
   // "Purchase UP" (goods), with "GST EXPENSES" under it (service and expense bills). A voucher naming "Purchase" is refused: "Referenced master is missing".
-  types: { sales: 'Sales', credit_note: 'Credit Note', receipt: 'Receipt', journal: 'Journal', payment: 'Payment', purchase: 'Purchase UP', expense: 'GST EXPENSES', stock_journal: 'Stock Journal' },
+  types: { sales: 'Sales', credit_note: 'Credit Note', receipt: 'Receipt', journal: 'Journal', payment: 'Payment', purchase: 'Purchase UP', expense: 'GST EXPENSES', wholesale: 'SALES UP', stock_journal: 'Stock Journal' },
   customer: 'Customer (order control)', myntra: 'Myntra receivable (order control)', nykaa: 'Nykaa receivable (order control)', bank: 'ICICI Bank',
   // The one stock item every sale and return of the ready garments is booked on (owner, 18 Nov 2026: one item for all styles); HSN as on the accountant's own sales vouchers.
   item: 'BRUNE LADIES DRESSES', hsn: '6204', unit: 'Pcs',
@@ -22,16 +23,18 @@ export const TALLY_NAMES = {
   'Velocity Prepaid Recharge Account': 'Velocity Wallet Recharge',
   'COD receivable (Velocity)': 'COD Receivable (Velocity)',
   Cash: 'CASH IN HAND',
+  'CASH AT POS DELHI': 'CASH IN HAND',                           // owner, 22 Dec 2026: the wholesale counter's deposits are that same cash ledger
   'PicknPack Solutions India Pvt Ltd': 'Picknpack Solutions India Private Limited',
   'Mittal Hosiery Private Limited (Delhi)': 'Mittal Hosiery Private Limited',
   'Tax Deducted at source 26-27': 'Tax Deducted At Source 2026-27',
+  'Tax Collected at source 26-27': 'TCS Deducted by Myntra-Ecom',
   'VIPUL ENTERPRISES': 'Vipul Enterprises',
 };
 // Already in his Tally under the ERP's own name, though the ERP's list still says "to be created": a master sent again could overwrite what the accountant filled in.
 const ALSO_IN_TALLY = new Set(['Gupta Trading Co', 'Nykaa Fashion Limited', 'Parmanand Transport Service']);
 export const tallyHas = (name) => name in TALLY_NAMES || ALSO_IN_TALLY.has(name);
 // Names the ERP can post to that his Tally had no ledger for (FINANCE COST is a group there): a voucher using one is refused until the ledger exists.
-const NOT_IN_TALLY = new Set(['CASH AT POS DELHI', 'FINANCE COST']);
+const NOT_IN_TALLY = new Set(['FINANCE COST']);
 const NAME_KEYS = new Set(['ledgername', 'partyledgername', 'partyname', 'basicbuyername', 'gstledgersource', 'hsnledgersource', 'paymentfavouring']);
 function inTallyNames(o) {
   if (Array.isArray(o)) return o.map(inTallyNames);
@@ -160,6 +163,22 @@ export function tallyBookVoucher(v) {
   const company = { gstregistration: { value: TALLY.registration, taxtype: 'GST', taxregistration: TALLY.gstin }, cmpgstin: TALLY.gstin, cmpgststate: TALLY.state };
   const head = (view) => ({ metadata: { type: 'Voucher', remoteid: g, vchtype: typeName, action: 'Create', objview: view }, date: ymd(v.date), effectivedate: ymd(v.date), guid: g, vouchertypename: typeName, vouchernumber: v.number, narration: v.memo, ...company, persistedview: view });
 
+  // A wholesale sale invoice (his own entry): an item invoice of the type and shape of the accountant's "SALES UP".
+  if (v.type === 'wholesale') {
+    const i = v.invoice, qty = ` ${Math.round(i.qty * 1000) / 1000} ${TALLY.unit}`, taxable = money(i.taxable);
+    const rows = v.lines.filter(l => l.account !== WHOLESALE.sales).map(l => {
+      const net = r2(l.debit - l.credit), row = { ledgername: l.account, isdeemedpositive: net > 0, amount: money(-net) };
+      if (l.account === i.party) Object.assign(row, { ispartyledger: true, billallocations: [{ name: v.number, billtype: 'New Ref', amount: money(-net) }] });
+      return row;
+    });
+    const stock = { stockitemname: i.item, gstovrdntaxability: 'Taxable', gstsourcetype: 'Ledger', gstledgersource: WHOLESALE.sales, hsnsourcetype: 'Ledger', hsnledgersource: WHOLESALE.sales, gstovrdntypeofsupply: 'Goods',
+      gstrateinferapplicability: 'As per Masters/Company', gsthsnname: i.hsn, gsthsninferapplicability: 'As per Masters/Company', rate: `${i.rate.toFixed(2)}/${TALLY.unit}`, amount: taxable, actualqty: qty, billedqty: qty,
+      batchallocations: [{ godownname: BOOKS.godown, batchname: BOOKS.batch, amount: taxable, actualqty: qty, billedqty: qty }],
+      accountingallocations: [{ ledgername: WHOLESALE.sales, amount: taxable }], ratedetails: gstRates(i.gstRate, !i.igst) };
+    return { ...head('Invoice Voucher View'), reference: v.number, partyledgername: i.party, partyname: i.party, basicbuyername: i.party, ...(i.gstin ? { partygstin: i.gstin } : {}), statename: i.state, placeofsupply: i.state,
+      countryofresidence: 'India', gstregistrationtype: i.gstin ? 'Regular' : 'Unregistered/Consumer', vchentrymode: 'Item Invoice', isinvoice: true, ledgerentries: rows, allinventoryentries: [stock] };
+  }
+
   if (v.type === 'purchase') {
     const rows = v.lines.map(l => {
       const net = r2(l.debit - l.credit);
@@ -215,6 +234,7 @@ export function buildTallyFile({ vouchers, orders, books = [], limit = null }) {
     messages.push(t); counts[v.type] = (counts[v.type] ?? 0) + 1;
   }
   for (const v of books) {
+    if (v.inTally) continue;                                                       // entered in Tally already: counted by the ERP, not written again
     if (!v.balanced) { errors.push({ id: v.id, problem: `does not balance (${v.debit} against ${v.credit})` }); continue; }
     if (limit && (seen[v.type] = (seen[v.type] ?? 0) + 1) > limit) continue;
     const t = tallyBookVoucher(v);
@@ -224,7 +244,7 @@ export function buildTallyFile({ vouchers, orders, books = [], limit = null }) {
     messages.push(t); counts[v.type] = (counts[v.type] ?? 0) + 1;
   }
   // A bill or a sale is opened before it is settled: on one day the vouchers that open a bill go first, so every Agst Ref finds its bill.
-  const RANK = { Sales: 0, [TALLY.types.purchase]: 0, [TALLY.types.expense]: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
+  const RANK = { Sales: 0, [TALLY.types.wholesale]: 0, [TALLY.types.purchase]: 0, [TALLY.types.expense]: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
   messages.sort((a, b) => a.date.localeCompare(b.date) || (RANK[a.vouchertypename] ?? 2) - (RANK[b.vouchertypename] ?? 2));
   // The built-in checks: every voucher in the file balances in Tally's own signs, and the ledger totals of what was written equal the ERP ledger's.
   const unbalanced = messages.filter(m => Math.abs(entriesSum(m)) > 0.005);

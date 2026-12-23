@@ -128,8 +128,20 @@ export function balanceCheck(lines: WalletLine[]): { check: Check; opening: numb
 }
 
 // ── Top-ups against the bank ─────────────────────────────────────────────────────────────────
-/** The payee Velocity's top-ups go to on the bank statement (four Cashfree handles seen: shipfast.cf, cf.shipfast, a masked "…t.cf", a masked "…fast@cashfre"). */
-export const VELOCITY_HANDLE = /shipfast|\.cf@|velocity|fast@cashf/i;
+/** A payee that names Velocity on the bank statement (shipfast.cf, cf.shipfast, the word velocity). */
+export const VELOCITY_HANDLE = /shipfast|velocity/i;
+/** A Cashfree handle: a payment gateway any company is paid through, so it names nobody (owner, 23 Dec 2026; packaging was paid through one too). */
+export const CASHFREE_HANDLE = /\.cf@|@cashf/i;
+/**
+ * Whether a bank payment may be the one behind a wallet top-up: it names Velocity, or it went through a Cashfree handle and the entry says
+ * nothing else (no note, or "velocity" / "shipping"). Only Velocity's own wallet ledger then decides.
+ */
+export function mayBeVelocity(remarks: string): boolean {
+  if (VELOCITY_HANDLE.test(remarks)) return true;
+  if (!CASHFREE_HANDLE.test(remarks)) return false;
+  const note = (/^UPI\/[^/]*\/([^/]*)\//i.exec(remarks)?.[1] ?? '').replace(/\s+/g, '').toLowerCase();
+  return ['', 'upi', 'upipay', 'velocity', 'shipping', 'recharge'].includes(note);
+}
 
 /** The bank bucket, and Tally ledger, a wallet top-up is filed under. */
 export const VELOCITY_RECHARGE_BUCKET = 'Velocity Prepaid Recharge Account';
@@ -146,7 +158,7 @@ export function matchTopUps(topups: TopUp[], bank: BankDebit[], tolDays = 1): Ma
   const used = new Set<number>();
   for (const t of [...topups].sort((a, b) => a.at.localeCompare(b.at))) {
     const hit = bank
-      .filter(b => !used.has(b.id) && Math.abs(b.amount - t.amount) <= 0.011 && (b.filed || VELOCITY_HANDLE.test(b.remarks)) && Math.abs(dayNum(b.date) - dayNum(t.date)) <= tolDays)
+      .filter(b => !used.has(b.id) && Math.abs(b.amount - t.amount) <= 0.011 && (b.filed || mayBeVelocity(b.remarks)) && Math.abs(dayNum(b.date) - dayNum(t.date)) <= tolDays)
       .sort((a, b) => Math.abs(dayNum(a.date) - dayNum(t.date)) - Math.abs(dayNum(b.date) - dayNum(t.date)))[0];
     if (hit) { out.set(t.key, hit.id); used.add(hit.id); }
   }

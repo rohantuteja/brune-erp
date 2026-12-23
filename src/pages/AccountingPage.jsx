@@ -12,6 +12,8 @@ import { groupOrderVouchers, applyRecoveries, voucherPlan, accountTotals, TYPE_L
 import { monthEndJournals } from '../lib/tallyMonthEnd';
 import { buildTallyFile, tallyFileName } from '../lib/tallyJson';
 import { useUrlParams } from '../components/AnalyticsKit';
+import { unmarkHandled } from '../lib/gstr3bData';
+import OwnEntries from './OwnEntries';
 import { CheckCircle2, Circle, Info, RotateCcw, ArrowRight, Lock, ChevronDown, ChevronRight, Download, AlertTriangle } from 'lucide-react';
 
 // Accounting: pick a month, see every step still to do before its Tally file can be generated (from what the ERP already holds), and
@@ -92,7 +94,7 @@ function SupplierLinks({ lines, vendors, onLink }) {
   );
 }
 
-export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink }) {
+export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink, own }) {
   const c = checklist;
   const total = c ? c.steps.filter(s => s.status !== 'info').length : 0;
   const done = c ? c.steps.filter(s => s.status === 'done').length : 0;
@@ -137,6 +139,8 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
             </section>
           ))}
 
+          {own && <OwnEntries month={month} {...own} />}
+
           {books && books.unlinked.length > 0 && <SupplierLinks lines={books.unlinked} vendors={(vendors || []).filter(v => v.booking !== 'tie_out')} onLink={onLink} />}
 
           <section className="bg-white rounded-lg border border-stone-200">
@@ -148,7 +152,7 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
                   <table className="w-full text-xs">
                     <thead><tr className="text-stone-500 border-b border-stone-200"><th className="py-1.5 pr-2 text-left font-medium">Voucher type</th><th className="py-1.5 px-2 text-right font-medium">Vouchers</th><th className="py-1.5 px-2 text-right font-medium">Amount</th><th className="py-1.5 pl-2 text-left font-medium">From</th></tr></thead>
                     <tbody>
-                      {['sales', 'credit_note', 'purchase', 'payment', 'receipt', 'journal'].filter(t => plan[t]).map(t => (
+                      {['sales', 'wholesale', 'credit_note', 'purchase', 'payment', 'receipt', 'journal'].filter(t => plan[t]).map(t => (
                         <tr key={t} className="border-b border-stone-100">
                           <td className="py-1.5 pr-2">{TYPE_LABEL[t]}</td><td className="py-1.5 px-2 text-right tabular-nums">{plan[t].count}</td><td className="py-1.5 px-2 text-right tabular-nums">{inr(plan[t].amount)}</td>
                           <td className="py-1.5 pl-2 text-stone-500">{Object.entries(plan[t].sources).map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(' · ')}{plan[t].unbalanced ? <span className="text-red-700"> · {plan[t].unbalanced} unbalanced</span> : null}</td>
@@ -230,7 +234,7 @@ export default function AccountingPage({ showToast }) {
   const monthEnd = useMemo(() => fresh ? monthEndJournals({ ...fresh.bounds, totals: accountTotals([...vouchers, ...(books?.vouchers ?? [])]), ...fresh.monthEndInput }) : null, [fresh, vouchers, books]);
   const bookVouchers = useMemo(() => [...(books?.vouchers ?? []), ...(monthEnd?.journals ?? [])], [books, monthEnd]);
   const checklist = useMemo(() => fresh ? buildChecklist({ ...fresh.checklistInput, monthEnd: { missing: monthEnd.missing, journals: monthEnd.journals.length, notes: monthEnd.notes } }) : null, [fresh, monthEnd]);
-  const plan = useMemo(() => fresh ? voucherPlan([...vouchers, ...bookVouchers]) : null, [fresh, vouchers, bookVouchers]);
+  const plan = useMemo(() => fresh ? voucherPlan([...vouchers, ...bookVouchers.filter(v => !v.inTally)]) : null, [fresh, vouchers, bookVouchers]);
   const ledgers = useMemo(() => fresh ? buildLedgersFile(fresh.tally, fresh.vendors) : null, [fresh]);
   const downloadJson = (obj, name) => {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
@@ -246,6 +250,24 @@ export default function AccountingPage({ showToast }) {
     try { await linkVendor(supabase, ids, vendorId, remember); showToast?.('Supplier saved', 'success'); await load(); }
     catch (err) { showToast?.(`Could not save: ${err.message}`, 'error'); }
   };
+  // His own entries: saved and taken back through admin-only database functions.
+  const own = fresh ? {
+    entries: fresh.manual, handled: fresh.handled, ledgerNames: fresh.ledgerNames, buyers: fresh.buyers, lastInvoices: fresh.lastInvoices,
+    onSave: async (e) => {
+      const { error: err } = await supabase.rpc('manual_entry_save', { p_kind: e.kind, p_date: e.date, p_number: e.number, p_narration: e.narration, p_lines: e.lines, p_invoice: e.invoice ?? null, p_in_tally: !!e.inTally });
+      if (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return false; }
+      showToast?.('Entry saved', 'success'); await load(); return true;
+    },
+    onUpdate: async (id, patch) => {
+      const { error: err } = await supabase.rpc('manual_entry_update', { p_id: id, p_void: !!patch.void, p_in_tally: patch.inTally ?? null });
+      if (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return false; }
+      await load(); return true;
+    },
+    onBookHandled: async (h) => {
+      try { await unmarkHandled(supabase, { gstin: h.gstin, no: h.invoice_no }); showToast?.(`${h.supplier} ${h.invoice_no} will be booked by the ERP`, 'success'); await load(); return true; }
+      catch (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return false; }
+    },
+  } : null;
   const [built, setBuilt] = useState(null);
   useEffect(() => { setBuilt(null); }, [month]);
   const onGenerate = (test) => {
@@ -259,6 +281,6 @@ export default function AccountingPage({ showToast }) {
   };
 
   if (!month) return <div className="text-sm text-stone-500 px-1 py-6">Loading…</div>;
-  return <AccountingView month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
+  return <AccountingView own={own} month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
     onGo={(tab) => navigate(`/analytics/${SLUG[tab] ?? tab}`)} />;
 }

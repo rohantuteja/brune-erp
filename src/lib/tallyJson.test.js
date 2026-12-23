@@ -227,12 +227,15 @@ test('a ledger the ERP calls something else is written under Tally\'s name every
   const v = { id: 'payment|1', type: 'payment', source: 'bank', date: '2026-11-05', number: 'ERP/PY/2627/00001', ref: '1', memo: 'top-up', billRefs: [], balanced: true, debit: 100, credit: 100,
     lines: [{ account: 'Velocity Prepaid Recharge Account', debit: 100, credit: 0 }, { account: 'ICICI Bank', debit: 0, credit: 100 }] };
   const cash = { ...v, id: 'payment|2', number: 'ERP/PY/2627/00002', lines: [{ account: 'CASH AT POS DELHI', debit: 100, credit: 0 }, { account: 'ICICI Bank', debit: 0, credit: 100 }] };
-  const t = buildTallyFile({ vouchers: [], orders: new Map(), books: [v, cash] });
-  const [m] = t.file.tallymessage;
+  const lacking = { ...v, id: 'payment|3', number: 'ERP/PY/2627/00003', lines: [{ account: 'FINANCE COST', debit: 100, credit: 0 }, { account: 'ICICI Bank', debit: 0, credit: 100 }] };
+  const t = buildTallyFile({ vouchers: [], orders: new Map(), books: [v, cash, lacking] });
+  const [m, pos] = t.file.tallymessage;
+  assert.equal(pos.allledgerentries[0].ledgername, 'CASH IN HAND');
   assert.equal(m.partyledgername, 'Velocity Wallet Recharge');
   assert.equal(m.allledgerentries[0].ledgername, 'Velocity Wallet Recharge');
   assert.equal(m.allledgerentries[1].bankallocations[0].paymentfavouring, TALLY_NAMES['Velocity Prepaid Recharge Account']);
   const names = t.checks.find(c => c.id === 'names');
   assert.equal(names.ok, false);
-  assert.match(names.detail, /CASH AT POS DELHI/);
+  assert.match(names.detail, /FINANCE COST/);
+  assert.doesNotMatch(names.detail, /CASH AT POS DELHI/);
 });

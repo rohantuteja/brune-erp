@@ -1,7 +1,7 @@
 // Made-up wallet lines and a made-up invoice, shaped like Velocity's ledger report and tax invoice.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exGst, invoiceCheck, kindOf, matchTopUps, parseVelocityInvoice, parseWalletLedger, VELOCITY_HANDLE } from './velocity-ledger.ts';
+import { exGst, invoiceCheck, kindOf, matchTopUps, parseVelocityInvoice, parseWalletLedger, VELOCITY_HANDLE, mayBeVelocity } from './velocity-ledger.ts';
 
 const HEAD = 'Transaction Type,Amount,Balance,Tracking Number,Notes,Created At';
 // Opening balance 1000.00. The first two lines happened in the same second, and the file is not in time order (as Velocity's is).
@@ -110,9 +110,11 @@ test('a month of ledger lines is compared with the invoice before GST; every way
   assert.equal(c.gross_debits_ex_gst, 950); assert.equal(c.credits_ex_gst, 180);
 });
 
-test('the Velocity payee is recognised under each handle seen on the bank statement', () => {
-  for (const r of ['UPI/1/UPI Pay/shipfast.cf@axi//ICI1', 'UPI/2/UPI Pay/cf.shipfast@cas//ICI2', 'UPI/3/UPI Pay/XXt.cf@axisban//ICI3', 'UPI/4/velocity/XXt.cf@axisban//ICI4', 'UPI/6/UPI Pay/XXfast@cashfre//ICI6']) assert.ok(VELOCITY_HANDLE.test(r), r);
-  assert.ok(!VELOCITY_HANDLE.test('UPI/5/UPI Pay/someone@ybl//ICI5'));
+test('only a payee that names Velocity is Velocity; a Cashfree handle may be, when the entry says nothing else', () => {
+  for (const r of ['UPI/1/UPI Pay/shipfast.cf@axi//ICI1', 'UPI/2/UPI Pay/cf.shipfast@cas//ICI2', 'UPI/4/velocity/XXt.cf@axisban//ICI4']) assert.ok(VELOCITY_HANDLE.test(r), r);
+  // Cashfree is a payment gateway: a masked handle names nobody, so it counts only as a candidate for the wallet ledger's proof.
+  for (const r of ['UPI/3/UPI Pay/XXt.cf@axisban//ICI3', 'UPI/6/UPI Pay/XXfast@cashfre//ICI6', 'UPI/7/shipping/XXn.cf@axisban//ICI7']) { assert.ok(!VELOCITY_HANDLE.test(r), r); assert.ok(mayBeVelocity(r), r); }
+  for (const r of ['UPI/8/packaging/XXn.cf@axisban//ICI8', 'UPI/9/packaging/XXions@cashfre//ICI9', 'UPI/5/UPI Pay/someone@ybl//ICI5']) assert.ok(!mayBeVelocity(r), r);
 });
 
 test('each wallet top-up is matched to the bank payment that funded it, one bank line for one top-up', () => {

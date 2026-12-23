@@ -26,6 +26,8 @@ export type Marketplace = {
   // How its orders are found in Unicommerce: 'orders' = oms/saleOrder/search by channel (Myntra); 'packages' = the shipping
   // packages of the channel (oms/shippingPackage/search), each naming its order. See listOrders in marketplace-orders.ts.
   listBy: 'orders' | 'packages';
+  // The first day its sales are booked on, when that is later than the books' start: an order placed before it is booked on it.
+  bookFrom?: string;
 };
 
 export const MARKETPLACES: readonly Marketplace[] = [
@@ -45,6 +47,8 @@ export const MARKETPLACES: readonly Marketplace[] = [
     ledgerFromKey: 'nykaa_ledger_from', ledgerFromDefault: '2026-11-01',
     pays: 'monthly, net of its charges, TCS and TDS',
     listBy: 'packages',
+    // Its first three orders (30 Nov 2026) go into December: November's books were given to the accountant without them (owner, 23 Dec 2026).
+    bookFrom: '2026-12-01',
   },
 ];
 

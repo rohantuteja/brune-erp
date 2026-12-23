@@ -37,6 +37,8 @@ file (VIPUL ENTERPRISES, Mittal Hosiery Private Limited (Delhi), PicknPack Solut
 `will_create` under Sundry Creditors and a trigger on `vendors` does the same for every vendor saved later, so the file's ledgers section and the
 "imported" marking both cover them. What still blocks is only a ledger waiting to be renamed by hand in Tally, or a name that is in no list at all.
 
+**Wholesale was the accountant's from 18 Nov to 23 Dec 2026; the ERP books it now** (see the last section). What follows describes October's lines.
+
 **Wholesale is the accountant's (owner, 18 Nov 2026).** Aggarwal Traders (fabric) and Wakum India (a customer) belong to the wholesale business, which the accountant
 books in his own books. In the ERP: a bucket **Wholesale (accountant books)** (kind `ignore`, migration 049; a line filed under it needs no bill and is left out of
 every voucher and the ledger check), the three Aggarwal payments / receipts of October filed under it (₹8,46,258 and ₹6,92,392 paid on 20 Oct, ₹15,00,282 received
@@ -100,8 +102,8 @@ Built after the owner's go ("build the purchase vouchers and the payments"; numb
   (Dr `IGST OUTPUT UP` / `CGST Output UP` / `SGST Output UP` for what the month's sales and returns left on them, Cr `GST Credit Ledger UP`, whole rupees, the paise on ROUND OFF: his #100) and **GST input**
   (Dr `GST Credit Ledger UP`, Cr the three input ledgers: his #300931), both worked out from the month's own vouchers so the ledgers end at zero (the test reproduces his September journals to the paisa:
   ₹35,675 + 0.35 and ₹1,41,894 + 0.23); **directors' salary** (Dr `Director Salary` ₹1,00,000, Cr each payable ₹50,000: ₹3,00,000 each over the six months in his Trial Balance); **staff salary** (Dr `Salary Expenses`
-  / Cr `Salary Payable`: a month's salary is paid in the first days of the NEXT month, September's ₹1,36,124 was paid on 3-10 October to the rupee, so the amount is what the bank statement shows paid to
-  `Salary Payable` in the first 15 days of the next month. October's is therefore in the NOVEMBER statement: until it is uploaded the file is blocked on this one item, and nothing is typed. `app_settings.salary_expense`
+  / Cr `Salary Payable`: a month's salary is what the bank shows paid to `Salary Payable` from the 25th of the month to the 24th of the next (month-end advances, then the payments of the first
+  weeks; this matches the accountant's books for September to November). Without any such payment the file waits for the statement; the page notes when the statement stops short of the 24th. `app_settings.salary_expense`
   = `{"2026-10": amount}` exists only as an override); **rent** (Dr `Rent Sector 63 Noida` / Cr `Rent Payable`, ₹18,000 a month: the figure of his September journal #300927 and the Rent Payable he closed September
   with; `app_settings.rent_monthly` replaces it if the lease changes; the Accounting page shows a note saying where the figure comes from). **The landlord's payment** (bank bucket `Rent Payable`) clears the month's
   rent on Rent Payable and books everything above it to `Electricity Expenses`, as he split his 6 Sep payment ("RentnEB", ₹25,512 = ₹18,000 + ₹7,512): October's ₹30,724 on 10 Oct is ₹18,000 + ₹12,724
@@ -155,10 +157,11 @@ is renamed **`Purchase UP`**, with **`GST EXPENSES`** under it. (The note of 18 
 Receipt, Payment, Journal, Stock Journal**, **`Purchase UP`** for fabric bills and **`GST EXPENSES`** for service and expense bills.
 
 The ERP keeps its own ledger names; the file is written in Tally's (`TALLY_NAMES` in `src/lib/tallyJson.js`): Velocity Prepaid Recharge Account → `Velocity Wallet
-Recharge`, COD receivable (Velocity) → `COD Receivable (Velocity)`, Cash → `CASH IN HAND` (the accountant's cash ledger; Tally also has `Petty Cash`), PicknPack,
+Recharge`, COD receivable (Velocity) → `COD Receivable (Velocity)`, Cash and `CASH AT POS DELHI` (the wholesale cash deposits, owner 22 Dec) → `CASH IN HAND` (the accountant's cash
+ledger; Tally also has `Petty Cash`), PicknPack,
 Mittal Hosiery (Delhi), VIPUL ENTERPRISES and the TDS ledger. Ledgers Tally already has are never sent again as masters (a bare or different master could overwrite
-the accountant's). **`CASH AT POS DELHI` (the wholesale cash deposits) and `FINANCE COST` (a group in Tally) have no ledger**: the file's checks warn, and Tally
-refuses those vouchers until a ledger exists or the owner names the one to use.
+the accountant's). **`FINANCE COST` (a group in Tally) has no ledger**: the file's checks warn, and Tally refuses those vouchers until a ledger exists or the
+owner names the one to use.
 
 **Proven on his Tally (November, 22 Dec 2026):** the ledger masters, sales, credit notes, journals, payments, receipts, `GST EXPENSES` bills and a `Purchase UP`
 fabric bill (metres and rates into stock, supplier invoice number, bill-wise reference) all import with no exception. Tally numbers `Purchase UP` vouchers itself
@@ -186,3 +189,22 @@ date, because payments made on the last days of a month are paid out in the next
 - **Meta's TDS (owner, 19 Nov 2026): not an ERP step.** Meta's own method: do NOT deduct TDS from the invoice; pay the full invoice, deposit the TDS yourself, send Meta the TDS certificate and Meta refunds the amount. The ERP already books the full invoice and credits Meta the full amount, so there is nothing to apply and the "Tax deducted at source not applied for Meta" to-do was removed (`vendors.tds_to_confirm` = false). If a TDS deposit and Meta's later refund appear as bank lines, the deposit is a debit and the refund a credit on Meta's ledger (a refundable amount); whether and when TDS must be deposited is the accountant's tax question, not the ERP's.
 - **Wording fixes (19 Nov 2026).** The note "Not in the file yet: the stock journals ... Sales and credit notes carry the dress item and its pieces" read as if the sales items were missing: they are built (October: 544 of 586 Sales vouchers and 101 of 139 Credit Notes carry BRUNE LADIES DRESSES with their pieces, 571 and 105 pieces; the others are the ERP's own fee invoices and COD-fee credit notes, which have no pieces), so the last sentence was removed from that note (the description above already says it). **Rent is paid in the same month** (6 Sep, 10 Oct) and **salary in the next month**: the code comment that said the landlord is paid "in the first days of the next month" was wrong and is corrected; the entries are unchanged (rent journal on the last day of the month, the landlord's payment clears Rent Payable, the excess is electricity).
 - **A gateway that takes its own invoices out of a payout (19 Nov 2026, GoKwik).** Two October payouts reached the bank lower than GoKwik's report: 23 Oct UTR YESF262966190252 (report ₹4,616.08, bank ₹3,021.58) and 26 Oct YESF262995929826 (report ₹24,046.42, bank ₹17,564.92): ₹8,076.00 together, exactly GoKwik's invoices GKHR/2627/031367 (₹7,231.00) and GKHR/2627/035032 (₹845.00), recovered from those settlements. The order ledger is unchanged (each order's receipt is what GoKwik reported). The Tally file now books such a receipt **at what the bank really received** and puts the difference on the gateway's SUPPLIER ledger: Dr ICICI Bank (3,021.58) + Dr Gokwik Commerce Solutions Private Limited (1,594.50, `Agst Ref` the bills it settles) + fees / Cr Easebuzz Private Limited (gross), in one voucher. `findRecoveries` (tallyBooks.js) finds every payout whose bank credit (matched by UTR in the narration) is lower than the ledger's receipt; `buildBooks` treats each as a payment to the GoKwik supplier (oldest bills first, or the exact ones: here 845 + 749.50 and 6,481.50), so both bills are settled and no longer listed as unpaid; `applyRecoveries` (tallyVouchers.js) adjusts the receipt voucher; the Accounting page says "2 payouts reached the bank ₹8,076.00 short: the gateway took its own invoices out", nothing to do. A shortfall with no open GoKwik bill is left as an advance on its ledger. Computed from existing data; no migration.
+
+## Your own entries, wholesale and the last differences (23 Dec 2026, migration 066)
+
+The layout stays one voucher per order (the accountant's per-state monthly invoices were only to save him typing; the figures agree state by state).
+
+- **Your own entries** (Accounting page, admin): **journals** (any balanced debit / credit between ledgers) and **wholesale sale invoices** (date, number, buyer, GSTIN,
+  item, HSN, pieces, rate, GST %). Both join the month's Tally file and its month-end totals; **Already in Tally** keeps one out of the file while still counting it.
+  Table `manual_entries`, written only by `manual_entry_save` / `manual_entry_update` (removing keeps the row). `src/lib/manualEntries.js`, `src/pages/OwnEntries.jsx`.
+- A wholesale invoice is written as an item invoice of voucher type **`SALES UP`** (GST SALES, CGST + SGST Output UP for a UP buyer, else IGST OUTPUT UP). A bank receipt
+  filed under the buyer's ledger settles its invoices oldest first (`Agst Ref`); what is left is an `Advance`. The GSTR-3B working sheet adds these invoices to Table
+  3.1(a); the GST view names them apart (they are B2B, GSTR-1 Table 4).
+- **Bills left to the accountant** ("the accountant books this one") are listed on the same section with **Book it in the ERP**.
+- A payment filed under a supplier's expense ledger that equals one of that supplier's invoices (within ₹1) settles the invoice instead of booking the cost twice.
+- **Nykaa's first orders (30 Nov) are booked on 1 December**: November's books had been given to the accountant without them (`bookFrom` in `_shared/marketplaces.ts`).
+- **One bill under another ledger:** Bills → open an accepted expense bill → *This bill is booked under* (`vendor_invoices.expense_ledger`, `vendor_invoice_ledger_set`).
+  GoExcelsior (KwikChat) is **Software Expenses @ 18%**; only its November 2026 bill sits under Marketing Expenses, as the accountant booked November. GoKwik's COD
+  fee invoices are **Commision on COD** (his spelling), from the vendor's usual ledger.
+- TDS and TCS post to the ERP's own yearly ledgers and are written to his Tally as `Tax Deducted At Source 2026-27` and `TCS Deducted by Myntra-Ecom`.
+
