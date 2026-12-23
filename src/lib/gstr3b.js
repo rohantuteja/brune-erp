@@ -58,7 +58,7 @@ const avail = (d) => d.itc === 'Y' && !d.rcm ? add(h3(), docHeads(d), signOf(d))
 
 const headOfAccount = (a) => /^igst/i.test(a) ? 'igst' : /^cgst/i.test(a) ? 'cgst' : /^sgst/i.test(a) ? 'sgst' : null;
 
-export function buildGstr3b({ month, gst, ownGstin, bills = [], vendors = [], ledgerInput = [], trueups = [], tcsRows = [], twoB = null, opening = null, openingLabel = '', handled = [], wholesale = [] }) {
+export function buildGstr3b({ month, gst, ownGstin, bills = [], vendors = [], ledgerInput = [], trueups = [], tcsRows = [], twoB = null, opening = null, openingLabel = '', handled = [], wholesale = [], tcsFiled = null }) {
   const own = String(ownGstin ?? '').slice(0, 2);
   const checks = [];
   const note = (level, id, text) => checks.push({ id, level, text });
@@ -245,6 +245,9 @@ export function buildGstr3b({ month, gst, ownGstin, bills = [], vendors = [], le
     if (/tax collected at source/i.test(a)) { tcs.tcs = r2(tcs.tcs + v); tcs.tcsLines++; }
     else if (/tax deducted at source/i.test(a)) { tcs.tds = r2(tcs.tds + v); tcs.tdsLines++; }
   }
+
+  // The month's TCS is what Myntra filed (entered on the Accounting page); until then, what its payouts deducted.
+  if (tcsFiled != null) { tcs.tcs = r2(tcsFiled); tcs.filed = true; }
 
   // ── 4. Payment ──
   const openingSet = !!opening;

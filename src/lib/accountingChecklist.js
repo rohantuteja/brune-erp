@@ -8,6 +8,7 @@
 //   Tally      every ledger the file uses exists in Tally; the file not yet generated for this month
 import { monthBounds, monthLabel } from './gstReport.js';
 import { tallyHas } from './tallyJson.js';
+import { TCS_FROM } from './tcsFiled.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const dmy = (d) => { if (!d) return ''; const [y, m, dd] = String(d).slice(0, 10).split('-'); return `${dd}/${m}/${y}`; };
@@ -40,7 +41,8 @@ const RECURRING = [['Meta', 'invoice for the month, dated the 1st of the next mo
  *   bankUnresolved, cardUnresolved?,
  *   orders: { total, attention, waitingInvoice, open: { awaiting_payout, awaiting_return, awaiting_settlement, rto_on_the_way, ... } }, attentionAll,
  *   ledgerRun: { finishedAt, held } | null,
- *   missing: [{ name, why }], exportedAt }
+ *   missing: [{ name, why }], exportedAt,
+ *   tcs: { filed: number | null, booked, myntra } }
  */
 export function buildChecklist(d) {
   const end = monthEnd(d.month);
@@ -93,6 +95,15 @@ export function buildChecklist(d) {
   add('uploads', d.twoBLoaded
     ? { id: '2b', title: 'GSTR-2B loaded for the month', status: 'done', detail: 'It decides the input credit and the list of bills still to upload.', link: { label: 'GSTR-3B', tab: 'gstr3b' } }
     : { id: '2b', title: 'Load the GSTR-2B for the month', status: 'todo', detail: 'Available from the 14th of the next month. Without it the list of bills still to upload cannot be worked out.', link: { label: 'GSTR-3B', tab: 'gstr3b' } });
+
+  // Myntra files its TCS by the 10th of the next month; the books carry the filed figure (tcsFiled.js).
+  if (d.tcs && d.month >= TCS_FROM && (d.tcs.myntra || d.tcs.filed != null)) {
+    const rupees = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const gap = d.tcs.filed == null ? 0 : Math.round((d.tcs.filed - d.tcs.booked) * 100) / 100;
+    add('uploads', d.tcs.filed == null
+      ? { id: 'tcs', title: 'Enter the TCS Myntra filed for the month', status: 'todo', blocker: true, tcs: null, detail: 'On the GST portal: Returns Dashboard → the month → GSTR-2A → View → TCS Credits. Add the three tax columns (integrated, central, state) over all its pages; Download Documents (CSV) opens them in Excel. Myntra files by the 10th of the next month.' }
+      : { id: 'tcs', title: `Myntra's TCS for the month: ${rupees(d.tcs.filed)} as filed`, status: 'done', tcs: d.tcs.filed, detail: `${rupees(d.tcs.booked)} of it was booked from payouts. ${gap === 0 ? 'Nothing to adjust.' : gap > 0 ? `The Tally file books the other ${rupees(gap)}.` : `The Tally file takes back ${rupees(-gap)}.`}` });
+  }
 
   // ── 2. Bills ──
   add('bills', d.billsReview

@@ -192,3 +192,14 @@ test('a month without an electricity journal asks for one, without stopping the 
   assert.equal(missing.ready, true);
   assert.equal(step(buildChecklist({ ...good(), electricityEntered: true }), 'electricity').status, 'done');
 });
+
+test("Myntra's filed TCS must be entered for a month from November that had Myntra orders", () => {
+  const nov = (tcs) => buildChecklist({ ...good(), month: '2026-11', today: '2026-12-23', tcs });
+  const missing = nov({ filed: null, booked: 250, myntra: true });
+  assert.ok(missing.blockers.some(b => b.id === 'tcs'));
+  const entered = nov({ filed: 1000, booked: 250, myntra: true }).steps.find(s => s.id === 'tcs');
+  assert.equal(entered.status, 'done');
+  assert.match(entered.detail, /750\.00/);
+  assert.ok(!nov({ filed: null, booked: 0, myntra: false }).steps.some(s => s.id === 'tcs'));
+  assert.ok(!buildChecklist({ ...good(), tcs: { filed: null, booked: 100.8, myntra: true } }).steps.some(s => s.id === 'tcs'));   // October is the accountant's
+});

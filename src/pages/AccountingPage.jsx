@@ -33,8 +33,33 @@ function defaultMonth(start, today) {
   return prev >= startMonth ? prev : thisMonth;
 }
 
+// The TCS Myntra filed for the month, typed from GSTR-2A. A proper component: it holds what is being typed. An empty box, saved, takes it away.
+function TcsInput({ value, onSave }) {
+  const [text, setText] = useState(value == null ? '' : String(value));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setText(value == null ? '' : String(value)); }, [value]);
+  const clean = text.replace(/[,\s₹]/g, '');
+  const amount = clean === '' ? null : Number(clean);
+  const changed = amount !== value && (amount === null || (Number.isFinite(amount) && amount >= 0));
+  const save = async (e) => {
+    e.preventDefault();
+    if (!changed || busy) return;
+    setBusy(true);
+    await onSave(amount);
+    setBusy(false);
+  };
+  return (
+    <form onSubmit={save} className="mt-1.5 flex flex-wrap items-center gap-2">
+      <label className="text-xs text-stone-700 inline-flex items-center gap-2">TCS filed, ₹
+        <input inputMode="decimal" value={text} onChange={e => setText(e.target.value)} className={`${field} w-32`} />
+      </label>
+      <button type="submit" disabled={!changed || busy} className={btn}>Save</button>
+    </form>
+  );
+}
+
 // One step. A proper component: it holds whether its list is open.
-function StepRow({ step, onGo }) {
+function StepRow({ step, onGo, onTcs }) {
   const [open, setOpen] = useState(false);
   const todo = step.status === 'todo', info = step.status === 'info';
   const Icon = step.status === 'done' ? CheckCircle2 : info ? Info : Circle;
@@ -49,6 +74,7 @@ function StepRow({ step, onGo }) {
           {todo && !step.blocker && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900">to do</span>}
         </div>
         <div className="text-xs text-stone-500 mt-0.5 leading-relaxed">{step.detail}</div>
+        {step.id === 'tcs' && onTcs && <TcsInput value={step.tcs} onSave={onTcs} />}
         {step.items.length > 0 && (
           <div className="mt-1">
             <button type="button" onClick={() => setOpen(o => !o)} className="inline-flex items-center gap-1 text-[11px] text-stone-600 hover:text-stone-900">
@@ -94,7 +120,7 @@ function SupplierLinks({ lines, vendors, onLink }) {
   );
 }
 
-export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink, own }) {
+export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink, own, onTcs }) {
   const c = checklist;
   const total = c ? c.steps.filter(s => s.status !== 'info').length : 0;
   const done = c ? c.steps.filter(s => s.status === 'done').length : 0;
@@ -135,7 +161,7 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
           {c.sections.map(sec => (
             <section key={sec.id} className="bg-white rounded-lg border border-stone-200">
               <div className="px-3 sm:px-4 py-2 border-b border-stone-100 text-sm font-medium text-stone-900">{sec.title}</div>
-              <ul className="divide-y divide-stone-100">{sec.steps.map(s => <StepRow key={s.id} step={s} onGo={onGo} />)}</ul>
+              <ul className="divide-y divide-stone-100">{sec.steps.map(s => <StepRow key={s.id} step={s} onGo={onGo} onTcs={onTcs} />)}</ul>
             </section>
           ))}
 
@@ -250,6 +276,11 @@ export default function AccountingPage({ showToast }) {
     try { await linkVendor(supabase, ids, vendorId, remember); showToast?.('Supplier saved', 'success'); await load(); }
     catch (err) { showToast?.(`Could not save: ${err.message}`, 'error'); }
   };
+  const onTcs = async (amount) => {
+    const { error: err } = await supabase.rpc('tcs_filed_set', { p_month: month, p_amount: amount });
+    if (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return; }
+    showToast?.('TCS saved', 'success'); await load();
+  };
   // His own entries: saved and taken back through admin-only database functions.
   const own = fresh ? {
     entries: fresh.manual, handled: fresh.handled, ledgerNames: fresh.ledgerNames, buyers: fresh.buyers, lastInvoices: fresh.lastInvoices,
@@ -281,6 +312,6 @@ export default function AccountingPage({ showToast }) {
   };
 
   if (!month) return <div className="text-sm text-stone-500 px-1 py-6">Loading…</div>;
-  return <AccountingView own={own} month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
+  return <AccountingView own={own} onTcs={onTcs} month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
     onGo={(tab) => navigate(`/analytics/${SLUG[tab] ?? tab}`)} />;
 }

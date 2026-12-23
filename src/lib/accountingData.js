@@ -7,6 +7,7 @@ import { missingLedgers } from './accountingChecklist.js';
 import { buildBooks, findRecoveries, BOOKS } from './tallyBooks.js';
 import { salaryWindow } from './tallyMonthEnd.js';
 import { manualVouchers, wholesaleRefs } from './manualEntries.js';
+import { tcsBooked, tcsVoucher } from './tcsFiled.js';
 
 const missingTable = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
 const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
@@ -103,13 +104,20 @@ export async function fetchAccounting(supabase, month, today) {
   const manual = manualVouchers(own, { from, next });
   books.vouchers.push(...manual);
 
+  // The TCS Myntra filed for the month (entered on the Accounting page): one journal brings the books to it.
+  const tf = await supabase.from('tcs_filed').select('amount').eq('month', month).maybeSingle();
+  if (tf.error && !missingTable(tf.error)) throw new Error(tf.error.message);
+  const tcs = { filed: tf.data ? Number(tf.data.amount) : null, booked: tcsBooked(entries), myntra: orders.some(o => o.channel === 'myntra') };
+  const filedVoucher = tcsVoucher({ month, next, ...tcs });
+  if (filedVoucher) books.vouchers.push(filedVoucher);
+
   const used = [
     ...entries.map(e => e.account),
     ...books.vouchers.flatMap(v => [...v.lines, ...(v.itemLines || [])].map(l => l.account)),
   ];
 
   const checklistInput = {
-    month, today, accounts: accountRows, gokwikSettledTo, gokwikPayouts, gokwikUnproven, velocityTo, myntraSettledTo, billsReview, bills, toUpload, noCopy, twoBLoaded: !!twoB, bankUnresolved,
+    month, today, tcs, accounts: accountRows, gokwikSettledTo, gokwikPayouts, gokwikUnproven, velocityTo, myntraSettledTo, billsReview, bills, toUpload, noCopy, twoBLoaded: !!twoB, bankUnresolved,
     orders: { total: orderRows.length, waitingInvoice: orderRows.filter(o => o.status === 'waiting_invoice').length, open }, attentionAll,
     ledgerRun: run ? { finishedAt: run.finished_at, held: (run.summary?.held || []).length } : null,
     missing: missingLedgers({ used, tally }), exportedAt: null,
