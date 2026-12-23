@@ -7,8 +7,8 @@ import { sortRows, clampPage, pageSizeOf } from '../lib/analyticsKit';
 import { effectiveRange, statusCounts, payeeGroups, bucketTotals, signed, toBase64, originOf, noteWordsOf, moveText, KIND_GROUP } from '../lib/financeView';
 import { DateRange, Pagination, Collapsible, SortTh, StatCard, FilterChips, Pills, EmptyState, downloadCsv, useUrlParams, wideScreen } from '../components/AnalyticsKit';
 import { useDeleteFlow, DeleteButton, DeletionLog } from '../components/UploadDelete';
-import { HeadingForm, RulesPanel } from './BankHeadings';
-import BucketPicker, { BucketProvider } from '../components/BucketPicker';
+import { RulesPanel } from './BankHeadings';
+import BucketPicker, { BucketProvider, NewBucketButton } from '../components/BucketPicker';
 import { RefreshCw, Upload, FileSpreadsheet, Search, X, Download, Info, Landmark, Tags, ListChecks, CheckCircle2, AlertCircle, Undo2, Check, History, StickyNote } from 'lucide-react';
 
 // Analytics → Bank & card (admin only). Upload the bank statement (Excel), the credit card statement (PDF), GoKwik's
@@ -697,7 +697,7 @@ export default function BankSection({ showToast }) {
         <ul className="list-disc pl-5 space-y-1 text-xs text-stone-600">
           <li>Upload the ICICI statement (Excel), the Kotak card statement (PDF), GoKwik’s settlement report (CSV) and Myntra’s settlement report (the monthly settled report in Excel, or the payment details report in CSV). A file that does not add up is refused, and uploading the same lines twice never doubles them.</li>
           <li>After a GoKwik or Myntra report is uploaded (or taken back) the order ledger is recalculated automatically, so its payouts show on Analytics → Ledger within a couple of minutes; the progress is shown at the top of this page.</li>
-          <li>To file a line, press its bucket. To file several together, tick them: the bar with <i>File under</i> appears at the bottom of the list. A bucket that does not exist yet is made from the same list with <i>New bucket</i>.</li>
+          <li>To file a line, press its bucket. To file several together, tick them: the bar with <i>File under</i> appears at the bottom of the list. A bucket that does not exist yet is made from the same list with <i>New bucket</i>; the <i>New bucket</i> button above the lines makes one without filing anything.</li>
           <li><b>Matched</b> lines are proved: a GoKwik or Velocity payout, a Meta invoice payment, or a payee you filed before. <b>Suggested</b> lines are the system’s guess; confirm or refile them. <b>Needs review</b> lines have no guess.</li>
           <li>When you file a line it is yours: re-matching never changes it. Nothing is remembered unless you tick it: <i>Remember payee</i> files this payee’s other open lines the same way, <i>Remember note</i> does the same for the note word you typed (“trims”, “tea”). The grey bar shows which other lines that would move before you file.</li>
           <li>The note you type on a payment says what it was for; the payee says who was paid. If your payee rule and the note disagree the line waits in <i>Needs review</i> with both reasons, and nothing is moved silently. Every automatic move is recorded: open <i>History</i> on a line.</li>
@@ -745,10 +745,6 @@ export default function BankSection({ showToast }) {
         <NotesPanel notes={notes} busy={working} onSave={saveNote} onRemove={removeNote} />
       </Collapsible>
 
-      <Collapsible id="bank-headings" title="Buckets" icon={<Tags className="w-4 h-4 text-stone-400" />} count={buckets.length} summary="add one of your own">
-        <HeadingForm buckets={buckets} ledgers={ledgers} busy={working} onAdd={addHeading} />
-      </Collapsible>
-
       <Collapsible id="bank-rules" title="Saved payee rules" icon={<ListChecks className="w-4 h-4 text-stone-400" />} count={rules.length} summary="what is filed without asking">
         <RulesPanel rules={rules} busy={working} onRemove={removeRule} />
       </Collapsible>
@@ -778,6 +774,7 @@ export default function BankSection({ showToast }) {
             </div>
             <Pills size="sm" value={p.bflow} onChange={id => setP({ bflow: id })} options={[{ id: 'all', label: 'In and out' }, { id: 'in', label: 'Money in' }, { id: 'out', label: 'Money out' }]} />
             <span className="flex-1" />
+            <NewBucketButton className="inline-flex items-center gap-1 h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500" />
             {shown.length > 0 && <button type="button" onClick={csv} className="inline-flex items-center gap-1 h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500"><Download className="w-3.5 h-3.5" />CSV ({shown.length})</button>}
           </div>
           <FilterChips chips={chips} onClearAll={clearAll} />
@@ -820,8 +817,12 @@ export default function BankSection({ showToast }) {
             </>
           )}
         </div>
-        {picked.length > 0 && (
-          <div className="sticky bottom-0 z-20">
+      </div>
+      {todoCount === 0 && lines.length > 0 && scoped.length > 0 && <div className="text-[11px] text-emerald-800 px-0.5">Every line in {rangeLabel.toLowerCase()} is matched or needs no entry.</div>}
+      {/* The filing bar is the page's last child, so it can stick to the bottom of the screen from anywhere on the page. Inside the list's
+          card it was held to the card: with the list only just in view it covered the list's top and ran off the screen. */}
+      {picked.length > 0 && (
+        <div className="sticky bottom-0 z-20 rounded-lg overflow-hidden shadow-lg">
           {(rememberPayee || rememberNote || pickedNotes.unknown.length > 0) && (
             <div role="status" className="max-h-48 overflow-y-auto px-3 sm:px-4 py-2 text-xs bg-amber-50 border-t border-amber-200 text-amber-950">
               {!(rememberPayee || rememberNote) ? (
@@ -841,7 +842,7 @@ export default function BankSection({ showToast }) {
                 )}
             </div>
           )}
-            <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2 bg-stone-900 text-white text-xs rounded-b-lg">
+            <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2 bg-stone-900 text-white text-xs">
               <span className="font-medium">{picked.length} selected</span>
               <span className="text-stone-300 tabular-nums">{pickedMoney < 0 ? `−${inr(-pickedMoney)}` : inr(pickedMoney)}</span>
               {picked.length < shown.length && <button type="button" onClick={selectAllShown} className="underline text-stone-200 hover:text-white">Select all {shown.length}</button>}
@@ -856,10 +857,8 @@ export default function BankSection({ showToast }) {
               <button type="button" disabled={working} onClick={reopen} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-stone-500 hover:border-white disabled:opacity-40"><Undo2 className="w-3.5 h-3.5" />Reopen</button>
               <button type="button" onClick={() => setSelected(new Set())} aria-label="Clear selection" className="p-1 text-stone-300 hover:text-white"><X className="w-4 h-4" /></button>
             </div>
-          </div>
-        )}
-      </div>
-      {todoCount === 0 && lines.length > 0 && scoped.length > 0 && <div className="text-[11px] text-emerald-800 px-0.5">Every line in {rangeLabel.toLowerCase()} is matched or needs no entry.</div>}
+        </div>
+      )}
     </div>
     </BucketProvider>
   );

@@ -16,9 +16,9 @@ const KINDS = [
 
 /**
  * ledgers = tally_ledgers rows { name, under }. A name Tally already has is used as it is; a new one needs a Tally group and is created
- * by the next export. `stacked` puts one field under the other (inside the bucket list); `initialName` is what was being searched for.
+ * by the next export. `initialName` is what was being searched for; `submitLabel` says whether adding also files something.
  */
-export function HeadingForm({ buckets, ledgers, busy, onAdd, initialName = '', stacked = false }) {
+export function HeadingForm({ buckets, ledgers, busy, onAdd, initialName = '', submitLabel = 'Add bucket' }) {
   const listId = useId();
   const [name, setName] = useState(initialName);
   const [kind, setKind] = useState('expense');
@@ -36,8 +36,8 @@ export function HeadingForm({ buckets, ledgers, busy, onAdd, initialName = '', s
   return (
     <div className="space-y-2">
       <p className="text-xs text-stone-600">A bucket is a Tally ledger. Pick a ledger your Tally already has, or type a new name: the next Tally file creates it first. A charge on your card that is not the company’s goes to <i>Personal (not a company expense)</i>, which is already in the list.</p>
-      <div className={stacked ? 'flex flex-col items-stretch gap-2' : 'flex flex-wrap items-center gap-2'}>
-        <input list={listId} value={name} onChange={e => setName(e.target.value)} placeholder="Bucket name" aria-label="New bucket name" className={`${field} ${stacked ? 'w-full' : 'w-72 max-w-full'}`} />
+      <div className="flex flex-col items-stretch gap-2">
+        <input list={listId} value={name} onChange={e => setName(e.target.value)} placeholder="Bucket name" aria-label="New bucket name" className={`${field} w-full`} />
         <datalist id={listId}>{spare.map(n => <option key={n} value={n} />)}</datalist>
         <select value={kind} onChange={e => { setKind(e.target.value); setGroup(''); }} aria-label="What kind of bucket" className={`${field} max-w-full`}>
           {KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
@@ -49,7 +49,7 @@ export function HeadingForm({ buckets, ledgers, busy, onAdd, initialName = '', s
           </select>
         )}
         <label className="inline-flex items-center gap-1 text-[11px] text-stone-600"><input type="checkbox" checked={needsBill} onChange={e => setNeedsBill(e.target.checked)} />Needs a supplier bill</label>
-        <button type="button" disabled={!ready || busy} onClick={add} className={btnDark}>{stacked ? 'Add and use it' : 'Add bucket'}</button>
+        <button type="button" disabled={!ready || busy} onClick={add} className={btnDark}>{submitLabel}</button>
       </div>
       {clean && <div className="text-[11px] text-stone-500">{taken.has(clean.toLowerCase()) ? 'There is already a bucket with this name.' : inTally ? `Your Tally has this ledger (under ${inTally.under}).` : 'New in Tally: the next file creates it under the group you choose.'}</div>}
     </div>

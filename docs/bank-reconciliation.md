@@ -78,7 +78,7 @@ Also corrected: the directors' payee rules had been remembered under `Salary Pay
 
 - **Buckets on screen:** every place a line is filed uses one list that can be searched, with **New bucket** at its foot
   (`components/BucketPicker.jsx`): a ledger Tally already has, or a new name with its Tally group, which the next export creates
-  (`finance_bucket_add`). The same form sits under *Buckets*. A line's bucket is chosen by pressing it on the line (a suggestion also has
+  (`finance_bucket_add`). The *New bucket* button above the lines opens the same form and files nothing. A line's bucket is chosen by pressing it on the line (a suggestion also has
   *Confirm*); ticked lines are filed together from the bar at the bottom of the list. The matching reads added buckets from
   `finance_buckets` (`Ctx.added`), so rules and note words can point to them without a code change. A customer's own ledger is such a
   bucket.
