@@ -115,8 +115,8 @@ export function buildChecklist(d) {
     const rupees = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const gap = d.tcs.filed == null ? 0 : Math.round((d.tcs.filed - d.tcs.booked) * 100) / 100;
     add('uploads', d.tcs.filed == null
-      ? { id: 'tcs', title: 'Enter the TCS Myntra filed for the month', status: 'todo', blocker: true, tcs: null, detail: 'On the GST portal: Returns Dashboard → the month → GSTR-2A → View → TCS Credits. Add the three tax columns (integrated, central, state) over all its pages; Download Documents (CSV) opens them in Excel. Myntra files by the 10th of the next month.' }
-      : { id: 'tcs', title: `Myntra's TCS for the month: ${rupees(d.tcs.filed)} as filed`, status: 'done', tcs: d.tcs.filed, detail: `${rupees(d.tcs.booked)} of it was booked from payouts. ${gap === 0 ? 'Nothing to adjust.' : gap > 0 ? `The Tally file books the other ${rupees(gap)}.` : `The Tally file takes back ${rupees(-gap)}.`}` });
+      ? { id: 'tcs', title: 'Upload the GSTR-2A file for the TCS Myntra filed', status: 'todo', blocker: true, tcs: null, month: d.month, detail: 'On the GST portal: Returns Dashboard → the month → GSTR-2A → View → TCS Credits → Download Documents (CSV). The GSTR-2A Excel download works too. Myntra files by the 10th of the next month.' }
+      : { id: 'tcs', title: `Myntra's TCS for the month: ${rupees(d.tcs.filed)} as filed`, status: 'done', tcs: d.tcs.filed, month: d.month, detail: `${rupees(d.tcs.booked)} of it was booked from payouts. ${gap === 0 ? 'Nothing to adjust.' : gap > 0 ? `The Tally file books the other ${rupees(gap)}.` : `The Tally file takes back ${rupees(-gap)}.`}` });
   }
 
   // ── 2. Bills ──

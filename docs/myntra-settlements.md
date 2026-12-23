@@ -106,8 +106,10 @@ column of those files is on the customer price and is **not** what is filed. The
 dated when the parcel is received), so:
 
 - the order ledger books TCS and TDS only as a payout deducts them (the per-order booking at the sale, PR #83, was undone: it did not match);
-- once a month the owner enters the filed TCS on **Accounting** (table `tcs_filed`, migration 067; a blocker from November for a month with
-  Myntra orders). `src/lib/tcsFiled.js` adds one journal at the month end, `Tax Collected at source <FY>` against the Myntra receivable, for the
+- once a month the owner uploads his GSTR-2A file on **Accounting** (the TCS Credits CSV, the Excel download or its zip; read in the
+  browser by `src/lib/gstr2a.js`, nothing stored but the month's figure: table `tcs_filed`, migration 067; a blocker from November for a
+  month with Myntra orders). Only Myntra's lines count (told apart by its PAN); another collector is named and not counted.
+  `src/lib/tcsFiled.js` adds one journal at the month end, `Tax Collected at source <FY>` against the Myntra receivable, for the
   filed figure less what the payouts booked that month, so the month's TCS ledger ends on exactly the filed figure;
 - the GSTR-3B sheet shows the filed figure.
 

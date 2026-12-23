@@ -76,8 +76,12 @@ Also corrected: the directors' payee rules had been remembered under `Salary Pay
 
 ## Your own headings, saved rules, and Cashfree (23 Dec 2026, migration 066)
 
-- **Headings:** Bank & card → *Headings* adds one (a ledger Tally already has, or a new name with its Tally group, which the next export creates): `finance_bucket_add`.
-  The matching reads them from `finance_buckets` (`Ctx.added`), so rules and note words can point to them without a code change. A customer's own ledger is such a heading.
+- **Buckets on screen:** every place a line is filed uses one list that can be searched, with **New bucket** at its foot
+  (`components/BucketPicker.jsx`): a ledger Tally already has, or a new name with its Tally group, which the next export creates
+  (`finance_bucket_add`). The same form sits under *Buckets*. A line's bucket is chosen by pressing it on the line (a suggestion also has
+  *Confirm*); ticked lines are filed together from the bar at the bottom of the list. The matching reads added buckets from
+  `finance_buckets` (`Ctx.added`), so rules and note words can point to them without a code change. A customer's own ledger is such a
+  bucket.
 - **Saved payee rules** are listed there and can be removed (`finance_rule_delete`, then a re-match).
 - **Not a company expense:** `Personal (not a company expense)` is for a **card** charge. A payment from the company bank account can never be filed where it makes no
   entry (only a returned or reversed pair): the bank balance would not agree. `finance_line_assign` and `finance_note_set` refuse it.

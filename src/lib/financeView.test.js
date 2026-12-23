@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bucketTotals, effectiveRange, payeeGroups, signed, statusCounts, toBase64 } from './financeView.js';
+import { bucketTotals, effectiveRange, payeeGroups, searchBuckets, signed, statusCounts, toBase64 } from './financeView.js';
 
 test('a file of any size is encoded to base64 without overflowing, and decodes back to the same bytes', () => {
   const bytes = new Uint8Array(200_000).map((_, i) => (i * 31) % 256);
@@ -68,4 +68,11 @@ test('the note words on the chosen lines, and the ones the list does not know', 
 test('a move is shown as from → to', () => {
   assert.equal(moveText({ from: 'Cleaning Expenses Factory', to: 'Fabric and Consumbale' }), 'Cleaning Expenses Factory → Fabric and Consumbale');
   assert.equal(moveText({ from: null, to: 'Labour Charges' }), 'no bucket → Labour Charges');
+});
+
+test('searching buckets: every word, any order, grouped by kind', () => {
+  const list = [{ name: 'Courier and fee charges', kind: 'expense' }, { name: 'Software Expenses', kind: 'expense' }, { name: 'Sweep FD', kind: 'asset' }];
+  assert.deepEqual(searchBuckets(list, 'FEE courier').map(g => [g.label, g.list.map(b => b.name)]), [['Expenses', ['Courier and fee charges']]]);
+  assert.deepEqual(searchBuckets(list, '').map(g => g.label), ['Expenses', 'Assets']);
+  assert.deepEqual(searchBuckets(list, 'nothing'), []);
 });

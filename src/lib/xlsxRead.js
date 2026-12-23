@@ -8,7 +8,7 @@ async function inflateRaw(data) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function unzip(bytes) {
+export async function unzip(bytes, keep = (n) => n.startsWith('xl/') && (n.endsWith('.xml') || n.endsWith('.rels'))) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65_557); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
@@ -25,7 +25,7 @@ export async function unzip(bytes) {
     const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
     const dataStart = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
     const raw = bytes.subarray(dataStart, dataStart + csize);
-    if (name.startsWith('xl/') && (name.endsWith('.xml') || name.endsWith('.rels'))) out.set(name, method === 0 ? raw : await inflateRaw(raw));
+    if (keep(name)) out.set(name, method === 0 ? raw : await inflateRaw(raw));
     p += 46 + nameLen + extraLen + commentLen;
   }
   return out;

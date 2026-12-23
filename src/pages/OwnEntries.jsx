@@ -64,7 +64,7 @@ function JournalForm({ month, ledgerNames, onSave, onClose, busy }) {
         <button type="button" className={btn} onClick={onClose}>Cancel</button>
         <button type="button" className={btnDark} disabled={!ready || busy} onClick={save}>Save journal</button>
       </div>
-      {bad && <div className="text-[11px] text-red-700">Each line needs a ledger from the list and either a debit or a credit. A ledger that is not there can be added as a heading on Bank &amp; card.</div>}
+      {bad && <div className="text-[11px] text-red-700">Each line needs a ledger from the list and either a debit or a credit. A ledger that is not there can be added as a bucket on Bank &amp; card.</div>}
     </div>
   );
 }

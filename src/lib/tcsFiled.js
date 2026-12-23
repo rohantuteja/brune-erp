@@ -1,4 +1,5 @@
-// The GST TCS Myntra filed for a month (GSTR-2A, TCS Credits), entered once a month on the Accounting page (table tcs_filed, migration 067).
+// The GST TCS Myntra filed for a month (GSTR-2A, TCS Credits), read once a month from the file uploaded on the Accounting page (gstr2a.js;
+// table tcs_filed, migration 067).
 // Myntra files 0.5% of what it packed in the month less what it marked returned or RTO in the month, by its own dates. The ERP cannot reproduce
 // that order by order (its returns are dated when the parcel is received), so the filed figure is the truth. The order ledger keeps what the
 // payouts actually deducted; one journal in the Tally file books the difference, so the month's TCS ledger ends on exactly the filed figure.
