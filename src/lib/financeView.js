@@ -83,3 +83,21 @@ export function noteWordsOf(lines, known) {
 
 /** A line of the "this would also move" list: where it is now and where it would go. */
 export const moveText = (m) => `${m.from || 'no bucket'} → ${m.to || 'no bucket'}`;
+
+/** The bucket list's headings, one per kind of bucket. */
+export const KIND_GROUP = { expense: 'Expenses', asset: 'Assets', liability: 'Liabilities', income: 'Income', transfer: 'Payouts and transfers', ignore: 'No entry needed', review: 'To confirm' };
+
+/**
+ * The buckets that match what is being typed, grouped by kind in the order the list already has. Every word typed must appear in the
+ * bucket's name, in any order, so "fee courier" finds "Courier and fee charges".
+ */
+export function searchBuckets(buckets, query) {
+  const words = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const by = new Map();
+  for (const b of buckets) {
+    const name = b.name.toLowerCase();
+    if (!words.every(w => name.includes(w))) continue;
+    (by.get(b.kind) ?? by.set(b.kind, []).get(b.kind)).push(b);
+  }
+  return [...by.entries()].map(([kind, list]) => ({ kind, label: KIND_GROUP[kind] || kind, list }));
+}

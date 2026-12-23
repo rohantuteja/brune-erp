@@ -4,10 +4,11 @@ import { callFunction } from '../lib/edgeCall';
 import { refreshLedgerNow } from '../lib/ledgerRefreshNow';
 import LedgerRefreshStatus from '../components/LedgerRefreshStatus';
 import { sortRows, clampPage, pageSizeOf } from '../lib/analyticsKit';
-import { effectiveRange, statusCounts, payeeGroups, bucketTotals, signed, toBase64, originOf, noteWordsOf, moveText } from '../lib/financeView';
+import { effectiveRange, statusCounts, payeeGroups, bucketTotals, signed, toBase64, originOf, noteWordsOf, moveText, KIND_GROUP } from '../lib/financeView';
 import { DateRange, Pagination, Collapsible, SortTh, StatCard, FilterChips, Pills, EmptyState, downloadCsv, useUrlParams, wideScreen } from '../components/AnalyticsKit';
 import { useDeleteFlow, DeleteButton, DeletionLog } from '../components/UploadDelete';
 import { HeadingForm, RulesPanel } from './BankHeadings';
+import BucketPicker, { BucketProvider } from '../components/BucketPicker';
 import { RefreshCw, Upload, FileSpreadsheet, Search, X, Download, Info, Landmark, Tags, ListChecks, CheckCircle2, AlertCircle, Undo2, Check, History, StickyNote } from 'lucide-react';
 
 // Analytics → Bank & card (admin only). Upload the bank statement (Excel), the credit card statement (PDF), GoKwik's
@@ -43,7 +44,6 @@ const IN_STATUS = {
   matched: l => l.status === 'matched',
   ignored: l => l.status === 'ignored',
 };
-const KIND_GROUP = { expense: 'Expenses', asset: 'Assets', liability: 'Liabilities', income: 'Income', transfer: 'Payouts and transfers', ignore: 'No entry needed', review: 'To confirm' };
 
 const inr = (n, digits = 2) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 const fmtDate = (d) => {
@@ -84,24 +84,6 @@ async function inChunks(rpc, ids, extra = {}) {
 }
 
 const field = 'h-8 border border-stone-300 rounded-md px-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-stone-900 focus:border-transparent';
-
-function BucketSelect({ buckets, value, onChange, label = 'Bucket', placeholder = 'Choose a bucket…', className = '' }) {
-  const groups = useMemo(() => {
-    const by = new Map();
-    for (const b of buckets) (by.get(b.kind) ?? by.set(b.kind, []).get(b.kind)).push(b);
-    return [...by.entries()].map(([kind, list]) => ({ kind, list }));
-  }, [buckets]);
-  return (
-    <select aria-label={label} value={value} onChange={e => onChange(e.target.value)} className={`${field} ${className}`}>
-      <option value="">{placeholder}</option>
-      {groups.map(g => (
-        <optgroup key={g.kind} label={KIND_GROUP[g.kind] || g.kind}>
-          {g.list.map(b => <option key={b.name} value={b.name}>{b.name}</option>)}
-        </optgroup>
-      ))}
-    </select>
-  );
-}
 
 function StatusBadge({ status }) {
   return <span className={`inline-block text-[11px] px-1.5 py-0.5 rounded border whitespace-nowrap ${STATUS_STYLE[status] || STATUS_STYLE.ignored}`}>{STATUS_LABEL[status] || status}</span>;
@@ -329,7 +311,7 @@ function StatementsList({ statements, accountName, gokwik, gokwikReports, myntra
 }
 
 // ── Label by payee ──────────────────────────────────────────────────────────────────────────────
-function PayeeGroupRow({ group, buckets, busy, onFile }) {
+function PayeeGroupRow({ group, busy, onFile }) {
   const [bucket, setBucket] = useState(group.hint || '');
   return (
     <div className="py-2.5 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
@@ -342,7 +324,7 @@ function PayeeGroupRow({ group, buckets, busy, onFile }) {
         <div className="text-[11px] text-stone-500 truncate" title={group.sample}>{group.sample}</div>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <BucketSelect buckets={buckets} value={bucket} onChange={setBucket} label={`Bucket for ${group.payee}`} className="w-52 max-w-full" />
+        <BucketPicker value={bucket} onChange={setBucket} label={`Bucket for ${group.payee}`} about={`${group.payee} · ${group.count} line${group.count === 1 ? '' : 's'}`} className="w-52 max-w-full" />
         <button type="button" disabled={!bucket || busy} onClick={() => onFile(group.ids, bucket)}
           className="h-8 px-2.5 text-xs rounded-md bg-stone-900 text-white disabled:opacity-40 whitespace-nowrap">File all {group.count}</button>
       </div>
@@ -350,14 +332,14 @@ function PayeeGroupRow({ group, buckets, busy, onFile }) {
   );
 }
 
-function PayeePanel({ groups, buckets, busy, onFile }) {
+function PayeePanel({ groups, busy, onFile }) {
   const [all, setAll] = useState(false);
   const shown = all ? groups : groups.slice(0, 10);
   return (
     <div>
       <p className="text-xs text-stone-600 mb-1">Pick where each payee belongs once. Every line to that payee is filed, and future uploads follow without asking.</p>
       <div className="divide-y divide-stone-100">
-        {shown.map(g => <PayeeGroupRow key={g.payee} group={g} buckets={buckets} busy={busy} onFile={onFile} />)}
+        {shown.map(g => <PayeeGroupRow key={g.payee} group={g} busy={busy} onFile={onFile} />)}
       </div>
       {groups.length > 10 && <button type="button" onClick={() => setAll(a => !a)} className="mt-2 text-xs text-stone-600 underline hover:text-stone-900">{all ? 'Show fewer' : `Show all ${groups.length} payees`}</button>}
     </div>
@@ -367,7 +349,7 @@ function PayeePanel({ groups, buckets, busy, onFile }) {
 // ── Note words ──────────────────────────────────────────────────────────────────────────────────
 // The note you type on a UPI payment says what it was for. This list says where each word goes; changing it re-runs the matching
 // on the lines nobody has decided, and a word you have filed yourself is trusted (matched) instead of only suggested.
-function NotesPanel({ notes, buckets, busy, onSave, onRemove }) {
+function NotesPanel({ notes, busy, onSave, onRemove }) {
   const [word, setWord] = useState('');
   const [bucket, setBucket] = useState('');
   const key = word.trim().toLowerCase().replace(/\s+/g, '');
@@ -377,7 +359,7 @@ function NotesPanel({ notes, buckets, busy, onSave, onRemove }) {
       <p className="text-xs text-stone-600">When a payment carries one of these words, it goes to that bucket: <i>yours</i> are matched, <i>built in</i> words are suggested for you to confirm. If a payee rule and the note disagree, the line is left for you to choose, never moved silently.</p>
       <div className="flex flex-wrap items-center gap-1.5">
         <input value={word} onChange={e => setWord(e.target.value)} placeholder="Note word, e.g. chai" aria-label="New note word" className={`${field} w-40`} />
-        <BucketSelect buckets={buckets} value={bucket} onChange={setBucket} label="Bucket for the new note word" className="w-52 max-w-full" />
+        <BucketPicker value={bucket} onChange={setBucket} label="Bucket for the new note word" className="w-52 max-w-full" />
         <button type="button" disabled={!key || !bucket || busy} onClick={() => { onSave(key, bucket); setWord(''); setBucket(''); }} className="h-8 px-2.5 text-xs rounded-md bg-stone-900 text-white disabled:opacity-40 whitespace-nowrap">{taken ? 'Change word' : 'Add word'}</button>
       </div>
       <div className="divide-y divide-stone-100">
@@ -385,7 +367,7 @@ function NotesPanel({ notes, buckets, busy, onSave, onRemove }) {
           <div key={n.note} className="py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="font-medium text-stone-900 w-36 break-words">{n.note}</span>
             <span className={`text-[11px] px-1.5 py-0.5 rounded border ${n.origin === 'learned' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-stone-100 text-stone-600 border-stone-200'}`}>{n.origin === 'learned' ? 'yours' : 'built in'}</span>
-            <BucketSelect buckets={buckets} value={n.bucket} onChange={b => b && b !== n.bucket && onSave(n.note, b)} label={`Bucket for ${n.note}`} className="w-52 max-w-full" />
+            <BucketPicker value={n.bucket} onChange={b => b !== n.bucket && onSave(n.note, b)} label={`Bucket for ${n.note}`} disabled={busy} className="w-52 max-w-full" />
             <button type="button" disabled={busy} onClick={() => onRemove(n.note)} aria-label={`Remove ${n.note}`} className="p-1 text-stone-400 hover:text-red-700 disabled:opacity-40"><X className="w-3.5 h-3.5" /></button>
           </div>
         ))}
@@ -428,7 +410,21 @@ function Amounts({ l }) {
   return out ? <span className="text-stone-900">−{inr(out)}</span> : <span className="text-emerald-800">+{inr(inn)}</span>;
 }
 
-function LineRow({ l, accountName, selected, onSelect }) {
+// The line's bucket, changed where it is read. A suggestion can be accepted as it is with one press.
+function LineBucket({ l, busy, onFile, onConfirm }) {
+  const what = `${fmtDate(l.txn_date)}, ${signedInr(l)}`;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <BucketPicker value={l.bucket || ''} onChange={b => onFile(l, b)} label={`Bucket for the line of ${what}`} about={`${what} · ${l.remarks}`} disabled={busy} className="w-52 max-w-full" />
+      {l.status === 'suggested' && (
+        <button type="button" disabled={busy} onClick={() => onConfirm(l)} aria-label={`Confirm ${l.bucket} for the line of ${what}`}
+          className="inline-flex items-center gap-1 h-8 px-2 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500 disabled:opacity-50"><Check className="w-3.5 h-3.5" />Confirm</button>
+      )}
+    </div>
+  );
+}
+
+function LineRow({ l, accountName, selected, onSelect, busy, onFile, onConfirm }) {
   return (
     <tr className={`border-b border-stone-100 align-top ${selected ? 'bg-sky-50/60' : 'hover:bg-stone-50'}`}>
       <td className="py-2 pl-2 pr-1"><input type="checkbox" checked={selected} onChange={() => onSelect(l.id)} aria-label={`Select line of ${fmtDate(l.txn_date)}, ${signedInr(l)}`} className="mt-0.5" /></td>
@@ -439,13 +435,13 @@ function LineRow({ l, accountName, selected, onSelect }) {
         <div className="text-[11px] text-stone-400 mt-0.5">{accountName(l.account_id)}{originOf(l) ? ` · ${originOf(l)}` : ''}{l.needs_bill ? ' · needs the vendor’s bill for GST credit' : ''}</div>
         <LineHistory lineId={l.id} />
       </td>
-      <td className="py-2 px-2 text-xs"><StatusBadge status={l.status} /><div className="text-stone-700 mt-1">{l.bucket || <span className="text-stone-400">no bucket yet</span>}</div></td>
+      <td className="py-2 px-2 text-xs"><StatusBadge status={l.status} /><div className="mt-1"><LineBucket l={l} busy={busy} onFile={onFile} onConfirm={onConfirm} /></div></td>
       <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap"><Amounts l={l} /></td>
     </tr>
   );
 }
 
-function LineCard({ l, accountName, selected, onSelect }) {
+function LineCard({ l, accountName, selected, onSelect, busy, onFile, onConfirm }) {
   return (
     <div className={`border-b border-stone-100 p-3 ${selected ? 'bg-sky-50/60' : ''}`}>
       <div className="flex items-start gap-2">
@@ -458,7 +454,7 @@ function LineCard({ l, accountName, selected, onSelect }) {
           <div className="text-xs text-stone-800 mt-1 break-words">{l.remarks}</div>
           <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
             <StatusBadge status={l.status} />
-            <span className="text-[11px] text-stone-700">{l.bucket || <span className="text-stone-400">no bucket yet</span>}</span>
+            <LineBucket l={l} busy={busy} onFile={onFile} onConfirm={onConfirm} />
           </div>
           {l.reason && <div className="text-[11px] text-stone-500 mt-1">{l.reason}</div>}
           {originOf(l) && <div className="text-[11px] text-stone-400 mt-0.5">{originOf(l)}</div>}
@@ -486,7 +482,7 @@ export default function BankSection({ showToast }) {
   const [bulkBucket, setBulkBucket] = useState('');
   const [notes, setNotes] = useState([]);
   const [rules, setRules] = useState([]);
-  const [ledgers, setLedgers] = useState([]);                      // the Tally ledgers, for a new heading
+  const [ledgers, setLedgers] = useState([]);                      // the Tally ledgers, for a new bucket
   const [rememberPayee, setRememberPayee] = useState(false);       // remembering is always the owner's explicit choice
   const [rememberNote, setRememberNote] = useState(false);
   const [preview, setPreview] = useState(null);                    // what remembering would move: { loading } | { count, amount, lines } | { error }
@@ -631,11 +627,13 @@ export default function BankSection({ showToast }) {
     try {
       const { data, error: e } = await supabase.rpc('finance_bucket_add', { p_name: name, p_kind: kind, p_group: group, p_needs_bill: needsBill });
       if (e) throw new Error(e.message);
-      ok = true; showToast?.(`Added “${data || name}”`, 'success'); await load();
-    } catch (err) { showToast?.(`Could not add it: ${err.message || err}`, 'error'); }
+      ok = data || name; showToast?.(`Added “${ok}”`, 'success'); await load();
+    } catch (err) { showToast?.(`Could not add it: ${String(err.message || err).replace(/heading/g, 'bucket')}`, 'error'); }
     setWorking(false);
     return ok;
   };
+  const fileOne = (l, bucket) => fileLines([l.id], bucket, false, false);
+  const confirmOne = (l) => act(() => inChunks('finance_line_confirm', [l.id]), () => `Confirmed under ${l.bucket}`);
   const removeRule = (rule) => act(async () => {
     const { error: e } = await supabase.rpc('finance_rule_delete', { p_id: rule.id });
     if (e) throw new Error(e.message);
@@ -676,6 +674,7 @@ export default function BankSection({ showToast }) {
   if (loading && !lines.length && !statements.length) return <div className="text-sm text-stone-500 px-1 py-6">Loading the bank lines…</div>;
 
   return (
+    <BucketProvider value={{ buckets, ledgers, busy: working, onAdd: addHeading }}>
     <div className="space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -698,6 +697,7 @@ export default function BankSection({ showToast }) {
         <ul className="list-disc pl-5 space-y-1 text-xs text-stone-600">
           <li>Upload the ICICI statement (Excel), the Kotak card statement (PDF), GoKwik’s settlement report (CSV) and Myntra’s settlement report (the monthly settled report in Excel, or the payment details report in CSV). A file that does not add up is refused, and uploading the same lines twice never doubles them.</li>
           <li>After a GoKwik or Myntra report is uploaded (or taken back) the order ledger is recalculated automatically, so its payouts show on Analytics → Ledger within a couple of minutes; the progress is shown at the top of this page.</li>
+          <li>To file a line, press its bucket. To file several together, tick them: the bar with <i>File under</i> appears at the bottom of the list. A bucket that does not exist yet is made from the same list with <i>New bucket</i>.</li>
           <li><b>Matched</b> lines are proved: a GoKwik or Velocity payout, a Meta invoice payment, or a payee you filed before. <b>Suggested</b> lines are the system’s guess; confirm or refile them. <b>Needs review</b> lines have no guess.</li>
           <li>When you file a line it is yours: re-matching never changes it. Nothing is remembered unless you tick it: <i>Remember payee</i> files this payee’s other open lines the same way, <i>Remember note</i> does the same for the note word you typed (“trims”, “tea”). The grey bar shows which other lines that would move before you file.</li>
           <li>The note you type on a payment says what it was for; the payee says who was paid. If your payee rule and the note disagree the line waits in <i>Needs review</i> with both reasons, and nothing is moved silently. Every automatic move is recorded: open <i>History</i> on a line.</li>
@@ -737,15 +737,15 @@ export default function BankSection({ showToast }) {
       {groups.length > 0 && (
         <Collapsible id="bank-payees" title="Label by payee" tone="amber" defaultOpen={wideScreen()} count={groups.length} icon={<Tags className="w-4 h-4 text-amber-700" />}
           summary={`${groups.reduce((n, g) => n + g.count, 0)} lines wait on a decision`}>
-          <PayeePanel groups={groups} buckets={buckets} busy={working} onFile={(ids, bucket) => fileLines(ids, bucket, true, false)} />
+          <PayeePanel groups={groups} busy={working} onFile={(ids, bucket) => fileLines(ids, bucket, true, false)} />
         </Collapsible>
       )}
 
       <Collapsible id="bank-notes" title="Note words" icon={<StickyNote className="w-4 h-4 text-stone-400" />} count={notes.length} summary="what the note you type on a payment means">
-        <NotesPanel notes={notes} buckets={buckets} busy={working} onSave={saveNote} onRemove={removeNote} />
+        <NotesPanel notes={notes} busy={working} onSave={saveNote} onRemove={removeNote} />
       </Collapsible>
 
-      <Collapsible id="bank-headings" title="Headings" icon={<Tags className="w-4 h-4 text-stone-400" />} count={buckets.length} summary="add one of your own">
+      <Collapsible id="bank-headings" title="Buckets" icon={<Tags className="w-4 h-4 text-stone-400" />} count={buckets.length} summary="add one of your own">
         <HeadingForm buckets={buckets} ledgers={ledgers} busy={working} onAdd={addHeading} />
       </Collapsible>
 
@@ -783,43 +783,6 @@ export default function BankSection({ showToast }) {
           <FilterChips chips={chips} onClearAll={clearAll} />
         </div>
 
-        {picked.length > 0 && (
-          <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2 bg-stone-900 text-white text-xs">
-            <span className="font-medium">{picked.length} selected</span>
-            <span className="text-stone-300 tabular-nums">{pickedMoney < 0 ? `−${inr(-pickedMoney)}` : inr(pickedMoney)}</span>
-            {picked.length < shown.length && <button type="button" onClick={selectAllShown} className="underline text-stone-200 hover:text-white">Select all {shown.length}</button>}
-            <span className="flex-1" />
-            <BucketSelect buckets={buckets} value={bulkBucket} onChange={setBulkBucket} label="File selected lines under" placeholder="File under…" className="w-48 max-w-full text-stone-900" />
-            <label className="inline-flex items-center gap-1 text-stone-200"><input type="checkbox" checked={rememberPayee} onChange={e => setRememberPayee(e.target.checked)} />Remember payee</label>
-            {pickedNotes.words.length > 0 && (
-              <label className="inline-flex items-center gap-1 text-stone-200"><input type="checkbox" checked={rememberNote} onChange={e => setRememberNote(e.target.checked)} />Remember note{pickedNotes.words.length === 1 ? ` “${pickedNotes.words[0]}”` : 's'}</label>
-            )}
-            <button type="button" disabled={!bulkBucket || working} onClick={() => fileLines(picked, bulkBucket, rememberPayee, rememberNote && pickedNotes.words.length > 0)} className="h-8 px-2.5 rounded-md bg-white text-stone-900 disabled:opacity-40">File</button>
-            <button type="button" disabled={working} onClick={confirmPicked} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-stone-500 hover:border-white disabled:opacity-40"><Check className="w-3.5 h-3.5" />Confirm suggestions</button>
-            <button type="button" disabled={working} onClick={reopen} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-stone-500 hover:border-white disabled:opacity-40"><Undo2 className="w-3.5 h-3.5" />Reopen</button>
-            <button type="button" onClick={() => setSelected(new Set())} aria-label="Clear selection" className="p-1 text-stone-300 hover:text-white"><X className="w-4 h-4" /></button>
-          </div>
-        )}
-        {picked.length > 0 && (rememberPayee || rememberNote || pickedNotes.unknown.length > 0) && (
-          <div role="status" className="px-3 sm:px-4 py-2 text-xs bg-amber-50 border-b border-amber-200 text-amber-950">
-            {!(rememberPayee || rememberNote) ? (
-              <span>{pickedNotes.unknown.length === 1 ? `“${pickedNotes.unknown[0]}” is not in your note list yet.` : `${pickedNotes.unknown.map(w => `“${w}”`).join(', ')} are not in your note list yet.`} Tick <i>Remember note</i> to add {pickedNotes.unknown.length === 1 ? 'it' : 'them'}, so the next payment with {pickedNotes.unknown.length === 1 ? 'that word' : 'those words'} is filed for you.</span>
-            ) : !bulkBucket ? <span>Choose a bucket to see which other lines this would move.</span>
-              : !preview || preview.loading ? <span>Checking which other open lines this would move…</span>
-              : preview.error ? <span className="text-red-800">{preview.error}</span>
-              : preview.count === 0 ? <span>Remembering this would not move any other open line.</span>
-              : (
-                <div>
-                  <div className="font-medium">Remembering this will also move {preview.count} other open line{preview.count === 1 ? '' : 's'} ({inr(preview.amount, 0)}).</div>
-                  <ul className="mt-1 space-y-0.5 text-[11px]">
-                    {preview.lines.slice(0, 6).map(m => <li key={m.id} className="break-words">{fmtDate(m.txn_date)} · {m.remarks.length > 56 ? `${m.remarks.slice(0, 56)}…` : m.remarks} · {inr(m.debit || m.credit, 0)}: {moveText(m)}</li>)}
-                    {preview.count > 6 && <li>…and {preview.count - 6} more.</li>}
-                  </ul>
-                </div>
-              )}
-          </div>
-        )}
-
         <div className="p-3 sm:p-4">
           {shown.length === 0 ? (
             lines.length === 0
@@ -839,7 +802,7 @@ export default function BankSection({ showToast }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {pageRows.map(l => <LineRow key={l.id} l={l} accountName={accountName} selected={selected.has(l.id)} onSelect={toggle} />)}
+                    {pageRows.map(l => <LineRow key={l.id} l={l} accountName={accountName} selected={selected.has(l.id)} onSelect={toggle} busy={working} onFile={fileOne} onConfirm={confirmOne} />)}
                   </tbody>
                 </table>
               </div>
@@ -851,14 +814,53 @@ export default function BankSection({ showToast }) {
                       <option value="">Newest first</option><option value="date">Date</option><option value="amount">Amount</option><option value="bucket">Bucket</option><option value="status">Status</option>
                     </select></label>
                 </div>
-                {pageRows.map(l => <LineCard key={l.id} l={l} accountName={accountName} selected={selected.has(l.id)} onSelect={toggle} />)}
+                {pageRows.map(l => <LineCard key={l.id} l={l} accountName={accountName} selected={selected.has(l.id)} onSelect={toggle} busy={working} onFile={fileOne} onConfirm={confirmOne} />)}
               </div>
               <Pagination page={page} pageSize={size} total={shown.length} noun="lines" onPage={n => setP({ bpage: n })} onPageSize={n => setP({ bsize: n })} />
             </>
           )}
         </div>
+        {picked.length > 0 && (
+          <div className="sticky bottom-0 z-20">
+          {(rememberPayee || rememberNote || pickedNotes.unknown.length > 0) && (
+            <div role="status" className="max-h-48 overflow-y-auto px-3 sm:px-4 py-2 text-xs bg-amber-50 border-t border-amber-200 text-amber-950">
+              {!(rememberPayee || rememberNote) ? (
+                <span>{pickedNotes.unknown.length === 1 ? `“${pickedNotes.unknown[0]}” is not in your note list yet.` : `${pickedNotes.unknown.map(w => `“${w}”`).join(', ')} are not in your note list yet.`} Tick <i>Remember note</i> to add {pickedNotes.unknown.length === 1 ? 'it' : 'them'}, so the next payment with {pickedNotes.unknown.length === 1 ? 'that word' : 'those words'} is filed for you.</span>
+              ) : !bulkBucket ? <span>Choose a bucket to see which other lines this would move.</span>
+                : !preview || preview.loading ? <span>Checking which other open lines this would move…</span>
+                : preview.error ? <span className="text-red-800">{preview.error}</span>
+                : preview.count === 0 ? <span>Remembering this would not move any other open line.</span>
+                : (
+                  <div>
+                    <div className="font-medium">Remembering this will also move {preview.count} other open line{preview.count === 1 ? '' : 's'} ({inr(preview.amount, 0)}).</div>
+                    <ul className="mt-1 space-y-0.5 text-[11px]">
+                      {preview.lines.slice(0, 6).map(m => <li key={m.id} className="break-words">{fmtDate(m.txn_date)} · {m.remarks.length > 56 ? `${m.remarks.slice(0, 56)}…` : m.remarks} · {inr(m.debit || m.credit, 0)}: {moveText(m)}</li>)}
+                      {preview.count > 6 && <li>…and {preview.count - 6} more.</li>}
+                    </ul>
+                  </div>
+                )}
+            </div>
+          )}
+            <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2 bg-stone-900 text-white text-xs rounded-b-lg">
+              <span className="font-medium">{picked.length} selected</span>
+              <span className="text-stone-300 tabular-nums">{pickedMoney < 0 ? `−${inr(-pickedMoney)}` : inr(pickedMoney)}</span>
+              {picked.length < shown.length && <button type="button" onClick={selectAllShown} className="underline text-stone-200 hover:text-white">Select all {shown.length}</button>}
+              <span className="flex-1" />
+              <BucketPicker value={bulkBucket} onChange={setBulkBucket} label="File selected lines under" placeholder="File under…" about={`${picked.length} line${picked.length === 1 ? '' : 's'} selected`} className="w-48 max-w-full" />
+              <label className="inline-flex items-center gap-1 text-stone-200"><input type="checkbox" checked={rememberPayee} onChange={e => setRememberPayee(e.target.checked)} />Remember payee</label>
+              {pickedNotes.words.length > 0 && (
+                <label className="inline-flex items-center gap-1 text-stone-200"><input type="checkbox" checked={rememberNote} onChange={e => setRememberNote(e.target.checked)} />Remember note{pickedNotes.words.length === 1 ? ` “${pickedNotes.words[0]}”` : 's'}</label>
+              )}
+              <button type="button" disabled={!bulkBucket || working} onClick={() => fileLines(picked, bulkBucket, rememberPayee, rememberNote && pickedNotes.words.length > 0)} className="h-8 px-2.5 rounded-md bg-white text-stone-900 disabled:opacity-40">File</button>
+              <button type="button" disabled={working} onClick={confirmPicked} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-stone-500 hover:border-white disabled:opacity-40"><Check className="w-3.5 h-3.5" />Confirm suggestions</button>
+              <button type="button" disabled={working} onClick={reopen} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-stone-500 hover:border-white disabled:opacity-40"><Undo2 className="w-3.5 h-3.5" />Reopen</button>
+              <button type="button" onClick={() => setSelected(new Set())} aria-label="Clear selection" className="p-1 text-stone-300 hover:text-white"><X className="w-4 h-4" /></button>
+            </div>
+          </div>
+        )}
       </div>
       {todoCount === 0 && lines.length > 0 && scoped.length > 0 && <div className="text-[11px] text-emerald-800 px-0.5">Every line in {rangeLabel.toLowerCase()} is matched or needs no entry.</div>}
     </div>
+    </BucketProvider>
   );
 }

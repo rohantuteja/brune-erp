@@ -11,10 +11,11 @@ import { buildChecklist } from '../lib/accountingChecklist';
 import { groupOrderVouchers, applyRecoveries, voucherPlan, accountTotals, TYPE_LABEL } from '../lib/tallyVouchers';
 import { monthEndJournals } from '../lib/tallyMonthEnd';
 import { buildTallyFile, tallyFileName } from '../lib/tallyJson';
+import { readGstr2aTcs, summariseTcs } from '../lib/gstr2a';
 import { useUrlParams } from '../components/AnalyticsKit';
 import { unmarkHandled } from '../lib/gstr3bData';
 import OwnEntries from './OwnEntries';
-import { CheckCircle2, Circle, Info, RotateCcw, ArrowRight, Lock, ChevronDown, ChevronRight, Download, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, Circle, Info, RotateCcw, ArrowRight, Lock, ChevronDown, ChevronRight, Download, AlertTriangle, Upload } from 'lucide-react';
 
 // Accounting: pick a month, see every step still to do before its Tally file can be generated (from what the ERP already holds), and
 // generate the file once nothing blocks it. Rules and reasoning: docs/accounting-page.md.
@@ -33,28 +34,52 @@ function defaultMonth(start, today) {
   return prev >= startMonth ? prev : thisMonth;
 }
 
-// The TCS Myntra filed for the month, typed from GSTR-2A. A proper component: it holds what is being typed. An empty box, saved, takes it away.
-function TcsInput({ value, onSave }) {
-  const [text, setText] = useState(value == null ? '' : String(value));
+// The TCS Myntra filed for the month, read from the GSTR-2A file the owner downloads from the GST portal. A proper component: it holds
+// what was read until it is accepted.
+function TcsUpload({ month, value, onSave }) {
+  const [read, setRead] = useState(null);
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setText(value == null ? '' : String(value)); }, [value]);
-  const clean = text.replace(/[,\s₹]/g, '');
-  const amount = clean === '' ? null : Number(clean);
-  const changed = amount !== value && (amount === null || (Number.isFinite(amount) && amount >= 0));
-  const save = async (e) => {
-    e.preventDefault();
-    if (!changed || busy) return;
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRead(null); setError('');
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new Error('The file is larger than a GSTR-2A download should be.');
+      const s = summariseTcs(await readGstr2aTcs(file.name, await file.arrayBuffer()), month);
+      if (!s.count) {
+        throw new Error(s.months.includes(month) ? `The file has no Myntra line for ${monthLabel(month)}.`
+          : s.months.length ? `This file is for ${s.months.map(monthLabel).join(' and ')}. Pick that month above, or download ${monthLabel(month)}'s.`
+          : 'The file has no TCS lines. Myntra files by the 10th of the next month.');
+      }
+      setRead({ ...s, fileName: file.name });
+    } catch (err) { setError(err.message || String(err)); }
+  };
+  const use = async () => {
     setBusy(true);
-    await onSave(amount);
+    if (await onSave(read.amount)) setRead(null);
     setBusy(false);
   };
+  const exact = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   return (
-    <form onSubmit={save} className="mt-1.5 flex flex-wrap items-center gap-2">
-      <label className="text-xs text-stone-700 inline-flex items-center gap-2">TCS filed, ₹
-        <input inputMode="decimal" value={text} onChange={e => setText(e.target.value)} className={`${field} w-32`} />
+    <div className="mt-1.5 space-y-1.5">
+      <label className={`${btn} cursor-pointer focus-within:ring-2 focus-within:ring-stone-900`}>
+        <Upload className="w-3 h-3" />{value == null ? 'Upload GSTR-2A file' : 'Upload a newer GSTR-2A file'}
+        <input type="file" accept=".csv,.xlsx,.zip" onChange={pick} className="sr-only" />
       </label>
-      <button type="submit" disabled={!changed || busy} className={btn}>Save</button>
-    </form>
+      {error && <div role="alert" className="text-xs text-red-700">{error}</div>}
+      {read && (
+        <div role="status" className="rounded-md border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs text-stone-800 space-y-1.5">
+          <div>{read.fileName}: Myntra filed <b>{exact(read.amount)}</b> TCS for {monthLabel(month)}, over {read.count} line{read.count === 1 ? '' : 's'} ({exact(read.net)} of sales).</div>
+          {read.others.map(o => <div key={o.gstin} className="text-amber-900">Not counted: {exact(o.amount)} from {o.name} ({o.gstin}).</div>)}
+          <div className="flex gap-2">
+            <button type="button" disabled={busy} onClick={use} className={btn}>Use this figure</button>
+            <button type="button" disabled={busy} onClick={() => setRead(null)} className={btn}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -74,7 +99,7 @@ function StepRow({ step, onGo, onTcs }) {
           {todo && !step.blocker && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900">to do</span>}
         </div>
         <div className="text-xs text-stone-500 mt-0.5 leading-relaxed">{step.detail}</div>
-        {step.id === 'tcs' && onTcs && <TcsInput value={step.tcs} onSave={onTcs} />}
+        {step.id === 'tcs' && onTcs && <TcsUpload key={step.month} month={step.month} value={step.tcs} onSave={onTcs} />}
         {step.items.length > 0 && (
           <div className="mt-1">
             <button type="button" onClick={() => setOpen(o => !o)} className="inline-flex items-center gap-1 text-[11px] text-stone-600 hover:text-stone-900">
@@ -278,8 +303,9 @@ export default function AccountingPage({ showToast }) {
   };
   const onTcs = async (amount) => {
     const { error: err } = await supabase.rpc('tcs_filed_set', { p_month: month, p_amount: amount });
-    if (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return; }
+    if (err) { showToast?.(`Could not save: ${err.message}`, 'error'); return false; }
     showToast?.('TCS saved', 'success'); await load();
+    return true;
   };
   // His own entries: saved and taken back through admin-only database functions.
   const own = fresh ? {

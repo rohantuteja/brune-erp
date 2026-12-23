@@ -69,7 +69,7 @@ export function buildGstr3bSheets(r) {
       ['4(C) Net ITC claimable this month', T ? 'GSTR-2B' : 'Books (not checked)', ...rows3(C)],
       [],
       [b('TCS and TDS deducted by Myntra')],
-      [r.tcs.filed ? 'TCS collected under section 52, as Myntra filed it (GSTR-2A)' : 'TCS collected under section 52, from payouts only (the GSTR-2A figure has not been entered)', m(r.tcs.tcs)],
+      [r.tcs.filed ? 'TCS collected under section 52, as Myntra filed it (GSTR-2A)' : 'TCS collected under section 52, from payouts only (the GSTR-2A file has not been uploaded)', m(r.tcs.tcs)],
       ['TDS deducted under section 194-O: an income-tax item, not GST', m(r.tcs.tds)],
       [],
       [b('Table 6.1: payment of tax')],
