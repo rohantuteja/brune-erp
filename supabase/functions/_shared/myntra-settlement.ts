@@ -183,6 +183,27 @@ export function tieToBank(p: Pick<Payout, 'utr' | 'net'>, banks: BankCredit[]): 
   return { state: Math.abs(diff) <= 0.011 ? 'tied' : 'differs', bank, diff };
 }
 
+export type TiedPayout = Payout & PayoutTie & { together?: string[] };   // the references (its own too) it was proved with
+
+/** Every payout against the bank. Two transfers of one day can be paid with an amount moved between them (5 Nov 2026: Myntra paid
+ *  ₹1,251 less on the online-paid transfer and ₹1,251 more on the COD one than its report lists), so neither matches alone. When every
+ *  transfer of a day that differs is in the bank and together they match to the paisa, they are proved together. */
+export function tiePayouts(payouts: Payout[], banks: BankCredit[]): TiedPayout[] {
+  const tied: TiedPayout[] = payouts.map(p => ({ ...p, ...tieToBank(p, banks) }));
+  const days = new Map<string, TiedPayout[]>();
+  for (const p of tied) if (p.state === 'differs' && p.settled_on) days.set(p.settled_on, [...(days.get(p.settled_on) ?? []), p]);
+  for (const group of days.values()) {
+    if (group.length < 2 || new Set(group.map(p => p.bank!.id)).size !== group.length) continue;
+    if (Math.abs(r2(group.reduce((s, p) => s + p.diff!, 0))) > 0.011) continue;
+    const together = group.map(p => p.utr).sort();
+    for (const p of group) { p.state = 'tied'; p.together = together; }
+  }
+  return tied;
+}
+
+/** The one reference payouts proved together are booked under, short enough for a voucher number: the first's, and the others' tails. */
+export const jointRef = (utrs: string[]) => utrs.map((u, i) => i === 0 ? utrKey(u) : utrKey(u).slice(-6)).join('+');
+
 /** Cents each line carries of the bank credit. The lines' exact amounts have three decimals; rounding each one would drift from the
  *  credit by a paisa or two, so the running total is rounded instead and each line takes the difference. They add up to `bankCredit`. */
 export function allocateShares(lines: Array<Pick<SettlementLine, 'invoice' | 'line_id' | 'stream' | 'dir' | 'net'>>, bankCredit: number): number[] {
@@ -206,20 +227,24 @@ export function allocateShares(lines: Array<Pick<SettlementLine, 'invoice' | 'li
 
 /** What the ledger needs per order: for every payout that is proved by a bank credit dated on or after `cutoff`, the order's lines in it.
  *  A payout with no bank credit yet, or whose total differs from the credit, books nothing (the file is incomplete, or not the right one). */
-export function settlementFacts(lines: SettlementLine[], banks: BankCredit[], cutoff: string): { facts: Map<string, MyntraSettlement[]>; payouts: Array<Payout & PayoutTie> } {
+export function settlementFacts(lines: SettlementLine[], banks: BankCredit[], cutoff: string): { facts: Map<string, MyntraSettlement[]>; payouts: TiedPayout[] } {
   const facts = new Map<string, MyntraSettlement[]>();
   const byUtr = new Map<string, SettlementLine[]>();
   for (const l of lines) byUtr.set(l.utr, [...(byUtr.get(l.utr) ?? []), l]);
-  const payouts: Array<Payout & PayoutTie> = [];
-  for (const p of payoutsOf(lines)) {
-    const tie = tieToBank(p, banks);
-    payouts.push({ ...p, ...tie });
-    if (tie.state !== 'tied' || !tie.bank || tie.bank.txn_date < cutoff) continue;
-    const ls = byUtr.get(p.utr)!;
-    const shares = allocateShares(ls, tie.bank.credit);
+  const payouts = tiePayouts(payoutsOf(lines), banks);
+  for (const p of payouts) {
+    if (p.state !== 'tied') continue;
+    const utrs = p.together ?? [p.utr];
+    if (utrs[0] !== p.utr) continue;                        // payouts proved together are booked once, as one transfer
+    const group = payouts.filter(x => utrs.includes(x.utr));
+    const date = group.map(x => x.bank!.txn_date).sort().pop()!;
+    if (date < cutoff) continue;
+    const ls = utrs.flatMap(u => byUtr.get(u)!);
+    const shares = allocateShares(ls, r2(group.reduce((sum, x) => sum + x.bank!.credit, 0)));
+    const ref = utrs.length > 1 ? jointRef(utrs) : p.utr;
     const perOrder = new Map<string, MyntraSettlement['lines']>();
     ls.forEach((l, i) => perOrder.set(l.invoice, [...(perOrder.get(l.invoice) ?? []), { dir: l.dir, product: l.product, commission: l.commission, fee: l.fee, tcs: l.tcs, tds: l.tds, share: shares[i] }]));
-    for (const [invoice, ol] of perOrder) facts.set(invoice, [...(facts.get(invoice) ?? []), { utr: p.utr, date: tie.bank.txn_date, lines: ol }]);
+    for (const [invoice, ol] of perOrder) facts.set(invoice, [...(facts.get(invoice) ?? []), { utr: ref, date, lines: ol }]);
   }
   return { facts, payouts };
 }
