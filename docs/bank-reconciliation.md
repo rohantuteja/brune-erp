@@ -85,3 +85,8 @@ Also corrected: the directors' payee rules had been remembered under `Salary Pay
   the payee says Velocity / shipfast, or a Cashfree payment with no other word on it is proved by the wallet ledger. Otherwise the note word decides: `shipping` →
   the wallet, `packaging` → Packaging Expenses (`mayBeVelocity` in `_shared/velocity-ledger.ts`).
 
+
+## GoKwik keeps its own bills out of a payout (October and November 2026)
+The settlement report's `gokwik Deduction` column is what GoKwik took out of a payout for its own invoices; its `Credit` column does not take it off. The importer keeps the column (`gokwik_payments.deduction`, migration 064) and a payout is matched on what reached the bank (credit less deduction). A report uploaded before this was read fills the column when it is uploaded again. The order ledger books the payments in full; the Tally file books the shortfall against GoKwik's bills. An Easebuzz credit filed by hand also counts as accounted for on the Accounting page when the report has a payout with its bank reference and the same amount (`src/lib/gokwikProof.js`).
+
+The Accounting page also blocks a month's file while the report shows settled payments the stored ledger has not booked (it was calculated before the report was loaded), and looks for GoKwik's deductions from the books' start, so that an earlier month's deduction settles that month's GoKwik bills and this month's settles this month's.

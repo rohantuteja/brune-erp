@@ -11,7 +11,8 @@ export type GokwikPayment = {
   amount: number;
   fee: number;
   tax: number;
-  credit: number;                   // net to the bank: credit less any debit (a refund shows as a debit)
+  credit: number;                   // net of the payment: credit less any debit (a refund shows as a debit)
+  deduction: number;                // what GoKwik kept of it for its own bills (the "gokwik Deduction" column): the bank receives credit − deduction
   method: string | null;
   remark: string | null;
   pg_transaction_type: string | null;
@@ -65,7 +66,7 @@ export function parseGokwikReport(text: string): GokwikReport {
     out.push({
       payment_id: id, order_name: get(r, 'Platform Order Id').replace(/^#/, '') || null, txn_date: gokwikDate(get(r, 'Transaction Date')), settlement_date: gokwikDate(get(r, 'Settlement Date')),
       utr: get(r, 'Settlement UTR') || null, amount: r2(num(get(r, 'Amount'))), fee: r2(num(get(r, 'Fee'))), tax: r2(num(get(r, 'Tax'))),
-      credit: r2(num(get(r, 'Credit')) - num(get(r, 'Debit'))), method: get(r, 'Payment Method') || null,
+      credit: r2(num(get(r, 'Credit')) - num(get(r, 'Debit'))), deduction: r2(num(get(r, 'gokwik Deduction'))), method: get(r, 'Payment Method') || null,
       remark: get(r, 'Remark') || null, pg_transaction_type: get(r, 'PG Transaction Type') || null,
     });
   }
@@ -81,13 +82,18 @@ export function parseGokwikReport(text: string): GokwikReport {
   return { rows: out, checks };
 }
 
-/** Payments grouped into the bank transfers they came in: one payout per UTR. */
-export function payoutsOf(rows: Array<Pick<GokwikPayment, 'utr' | 'settlement_date' | 'credit'>>) {
-  const by = new Map<string, { utr: string; date: string; amount: number; payments: number }>();
+/**
+ * Payments grouped into the bank transfers they came in: one payout per UTR. `amount` is what reached the bank: GoKwik takes its own invoices out of a payout
+ * (the "gokwik Deduction" column; the Credit column does not take it off), and `kept` says how much when it did.
+ */
+export function payoutsOf(rows: Array<Pick<GokwikPayment, 'utr' | 'settlement_date' | 'credit'> & { deduction?: number }>) {
+  const by = new Map<string, { utr: string; date: string; amount: number; payments: number; kept?: number }>();
   for (const p of rows) {
     if (!p.utr || !p.settlement_date) continue;
     const g = by.get(p.utr) ?? { utr: p.utr, date: p.settlement_date, amount: 0, payments: 0 };
-    g.amount = r2(g.amount + p.credit); g.payments++;
+    const kept = p.deduction ?? 0;
+    g.amount = r2(g.amount + p.credit - kept); g.payments++;
+    if (kept) g.kept = r2((g.kept ?? 0) + kept);
     by.set(p.utr, g);
   }
   return [...by.values()];

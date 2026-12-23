@@ -377,3 +377,12 @@ test('one bill can be booked under a different expense ledger than the supplier 
   assert.equal(booked({ ...bill, expense_ledger: 'Marketing Expenses' }), 'Marketing Expenses');
 });
 
+test('an earlier month\'s deduction settles that month\'s gateway bills, so this month\'s deduction settles this month\'s', () => {
+  const gk = { id: 9, name: 'GoKwik', tally_ledger_name: 'Gokwik Commerce Solutions Private Limited', gstin: '06AAGCG0001A1Z5', booking: 'expense', expense_ledger: 'Payment Gateway Expenses' };
+  const gokwik = (id, no, date, total) => bill({ id, vendor: 'GoKwik', vendor_id: 9, invoice_no: no, invoice_date: date, kind: 'service', tax_rate: 18, subtotal: total, tax: 0, total, supplier_gstin: '06AAGCG0001A1Z5' });
+  const before = [gokwik(31, 'OCT-1', '2026-10-01', 7231)], now = [gokwik(33, 'NOV-1', '2026-11-01', 4340), gokwik(34, 'NOV-2', '2026-11-01', 444)];
+  const recoveries = [{ doc: 'OCT-UTR', date: '2026-10-26', amount: 7231 }, { doc: 'NOV-UTR', date: '2026-11-23', amount: 4784 }];
+  const r = buildBooks({ from: '2026-11-01', next: '2026-12-01', start: '2026-10-01', bills: [...before, ...now], vendors: [...vendors, gk], handled: [], bankLines: [], buckets, payeeLinks: [], recoveries });
+  assert.deepEqual(r.unpaid.filter(u => u.vendor === 'GoKwik'), []);
+  assert.deepEqual(r.recoveries.find(x => x.doc === 'NOV-UTR').refs.map(x => x.name).sort(), ['NOV-1', 'NOV-2']);
+});

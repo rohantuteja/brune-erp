@@ -27,7 +27,7 @@ export type Line = {
   category?: string | null;          // card: the issuer's category
   section?: string | null;           // card: purchase | fee | credit
 };
-export type Payout = { source: 'gokwik' | 'velocity' | 'myntra'; utr: string; date: string; amount: number; payments: number };
+export type Payout = { source: 'gokwik' | 'velocity' | 'myntra'; utr: string; date: string; amount: number; payments: number; kept?: number };   // amount = what reached the bank; kept = GoKwik's own bills taken out of it
 export type VendorInvoice = { vendor: string; invoice_no: string; invoice_date: string; period: string | null; subtotal: number; tax: number; total: number };
 export type Rule = { id: number; match_type: 'payee' | 'contains'; pattern: string; bucket: string };
 // A note word ("trims") and where it goes. `learned`: the owner filed it himself (or taught it), so it is trusted (matched);
@@ -267,7 +267,9 @@ export function classify(lines: Line[], ctx: Ctx): Map<string, Classification> {
     // 2. Proof from another system.
     if (l.account_kind === 'bank' && l.credit > 0 && has(l.remarks, /EASEBUZZ/i)) {
       const p = payoutFor('gokwik', l.credit, l.txn_date);
-      done(p ? result({ status: 'matched', kind: 'gokwik_payout', bucket: GATEWAY_BUCKET, match_ref: `UTR ${p.utr}`, reason: `GoKwik settled ${p.payments} payment${p.payments === 1 ? '' : 's'} (₹${p.amount.toFixed(2)}) in this transfer` }, null)
+      done(p ? result({ status: 'matched', kind: 'gokwik_payout', bucket: GATEWAY_BUCKET, match_ref: `UTR ${p.utr}`, reason: p.kept
+          ? `GoKwik settled ${p.payments} payment${p.payments === 1 ? '' : 's'} (₹${(p.amount + p.kept).toFixed(2)}) and kept ₹${p.kept.toFixed(2)} of it for its own bills, so ₹${p.amount.toFixed(2)} reached the bank`
+          : `GoKwik settled ${p.payments} payment${p.payments === 1 ? '' : 's'} (₹${p.amount.toFixed(2)}) in this transfer` }, null)
         : result({ status: 'suggested', kind: 'gokwik_payout', bucket: GATEWAY_BUCKET, reason: 'An Easebuzz credit (GoKwik\'s payout) with no matching GoKwik settlement yet: upload the GoKwik report that covers it' }, null));
       continue;
     }

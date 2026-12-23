@@ -25,7 +25,7 @@ test('CSV: quotes, commas and line breaks inside a quoted field, a leading byte-
 test('a settlement report is read payment by payment, and every payment is checked: amount less fee less GST is what was credited', () => {
   const r = parseGokwikReport(FILE);
   assert.equal(r.rows.length, 3);
-  assert.deepEqual(r.rows[0], { payment_id: 'P1', order_name: '37719', txn_date: '2026-09-30', settlement_date: '2026-10-01', utr: 'UTR1', amount: 199, fee: 3.98, tax: 0.72, credit: 194.3, method: 'upi', remark: null, pg_transaction_type: null });
+  assert.deepEqual(r.rows[0], { payment_id: 'P1', order_name: '37719', txn_date: '2026-09-30', settlement_date: '2026-10-01', utr: 'UTR1', amount: 199, fee: 3.98, tax: 0.72, credit: 194.3, deduction: 0, method: 'upi', remark: null, pg_transaction_type: null });
   assert.ok(r.checks.every(c => c.ok), JSON.stringify(r.checks));
 });
 
@@ -47,4 +47,11 @@ test('a refund (a debit) lowers its payout, and arithmetic that does not add up,
 test('a file that is not a GoKwik settlement report is refused', () => {
   assert.throws(() => parseGokwikReport('a,b\n1,2'), /no "Payment Id" column/);
   assert.throws(() => parseGokwikReport(''), /empty/);
+});
+
+test('what GoKwik keeps of a payout for its own bills is read, and the payout is what reached the bank', () => {
+  const kept = (id: string, credit: string, deduction: string) => `Payment,${id},,KWIK${id},${credit},0,0,0.0000,0.0000,${deduction},${credit},0.0000,upi,21/11/2026,rrn,m1,${id},,HDFCH01,23/11/2026,easebuzz,upi-ba,,,,,GoKwik`;
+  const rows = parseGokwikReport([HEAD, kept('P1', '1512.44', '444.0000'), kept('P2', '1805.36', '0.0000')].join('\n')).rows;
+  assert.deepEqual(rows.map(r => r.deduction), [444, 0]);
+  assert.deepEqual(payoutsOf(rows), [{ utr: 'HDFCH01', date: '2026-11-23', amount: 2873.8, payments: 2, kept: 444 }]);
 });
