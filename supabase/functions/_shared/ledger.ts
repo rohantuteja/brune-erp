@@ -49,13 +49,6 @@ export const MYNTRA_RETURN_FEE = 'Myntra Return Fees';
 export const fyLabel = (date: string) => { const y = Number(date.slice(0, 4)), start = Number(date.slice(5, 7)) >= 4 ? y : y - 1; return `${String(start).slice(2)}-${String(start + 1).slice(2)}`; };
 export const tcsLedger = (date: string) => `Tax Collected at source ${fyLabel(date)}`;
 export const tdsLedger = (date: string) => `Tax Deducted at source ${fyLabel(date)}`;
-// TCS (section 52 of the GST Act, 0.5%) and TDS (section 194-O, 0.1%) a marketplace holds back on the taxable value of a sale, and
-// gives back on a return. Myntra's payout lines carry exactly these rates on every item (checked on October's payouts, 23 Dec 2026).
-// From this date they are booked on the order when it is sold and reversed on its credit note, so they show in the month of the sale
-// and not only once Myntra has paid; an order sold earlier (October, which the accountant booked) keeps them on the payout.
-export const WITHHOLDING_FROM = '2026-11-01';
-const WITHHOLDING: Partial<Record<MarketplaceId, { tcs: number; tds: number }>> = { myntra: { tcs: 0.005, tds: 0.001 } };
-const PAISE = 0.05;                 // Myntra works in three decimals and item by item: differences this small are only rounding
 const gatewayLedger = (name?: string) => /razorpay/i.test(name ?? '') ? RAZORPAY : GATEWAY;
 
 // The state the goods go to (the place of supply): on every customer-side voucher, decides IGST or CGST+SGST, and the B2C return is by state.
@@ -248,15 +241,6 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
       ...gst(r2(p.g.tax + p.c.tax), 'credit', 'output'),
     ]);
   }
-  // What the marketplace holds back from this sale (WITHHOLDING_FROM). `accrued` is booked here; a credit note gives back its part.
-  const rates = market && f.saleDate >= WITHHOLDING_FROM ? WITHHOLDING[market.id] : undefined;
-  const heldOn = (gross: number) => { const t = split(gross, f.rate).taxable; return { tcs: r2(t * (rates?.tcs ?? 0)), tds: r2(t * (rates?.tds ?? 0)) }; };
-  // How much of `left` an amount of `want` uses up: all of it when only paise apart, so no paise are left on the order.
-  const take = (want: number, left: number) => left <= 0 || want <= 0 ? 0 : Math.abs(left - want) <= PAISE ? left : Math.min(want, left);
-  const accrued = rates ? heldOn(r2(f.goods + f.codFee)) : { tcs: 0, tds: 0 };
-  voucher(f.saleDate, 'tcs_tds', 'erp', undefined, `TCS and TDS held back on the sale ${f.order}`, [
-    [tcsLedger(f.saleDate), accrued.tcs, 0], [tdsLedger(f.saleDate), accrued.tds, 0], [ctrl, 0, r2(accrued.tcs + accrued.tds)]]);
-
   // Settlements of what the customer owes
   if (f.delivered) {
     voucher(f.delivered.date, 'delivery', 'courier', undefined, 'COD collected by the courier', [
@@ -279,32 +263,16 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
   // Myntra paying out: what it paid us for this order and what it took back, net of its fees, commission, TCS and TDS, on the day the
   // bank credit arrived. The bank leg is this order's share of the transfer (negative when it only cost money). Amounts are what Myntra's
   // report says, not what we expect: nothing is judged, the money is booked as it moved.
-  // What the sale already booked as TCS and TDS is not booked again: that part of a payout's line goes to the receivable. Money paid
-  // and money taken back are counted apart (the credit note, not the payout, reverses the sale's TCS and TDS).
-  const unused = { forward: { ...accrued }, reverse: { ...accrued } };
   for (const m of f.myntraSettlements ?? []) {
     const legs = settlementLines(m);
     if (!legs) { exceptions.push({ type: 'bad_facts', amount: 0, reason: `Myntra's payout ${m.utr} does not add up for this order, so it is not booked` }); continue; }
-    const amounts = new Map(legs.map(([account, debit, credit]) => [account, r2(debit - credit)]));      // debit positive
-    const move = (account: string, amount: number) => amounts.set(account, r2((amounts.get(account) ?? 0) + amount));
-    for (const dir of ['forward', 'reverse'] as const) {
-      const lines = m.lines.filter(l => l.dir === dir), sign = dir === 'forward' ? 1 : -1;
-      for (const [key, account] of [['tcs', tcsLedger(m.date)], ['tds', tdsLedger(m.date)]] as const) {
-        const used = take(r2(lines.reduce((s, l) => s + r2(l[key]), 0)), unused[dir][key]);
-        if (!used) continue;
-        unused[dir][key] = r2(unused[dir][key] - used);
-        move(account, -sign * used);
-        move(ctrl, sign * used);
-      }
-    }
-    voucher(m.date, 'settlement', 'myntra', m.utr, `Myntra payout ${m.utr}`, [...amounts].map(([account, a]): Line => [account, a > 0 ? a : 0, a < 0 ? -a : 0]));
+    voucher(m.date, 'settlement', 'myntra', m.utr, `Myntra payout ${m.utr}`, legs.map(([account, debit, credit]): Line => [account, debit, credit]));
   }
   for (const s of f.storeCreditUsed ?? []) {
     voucher(s.date, 'store_credit_used', 'shopify', undefined, 'store credit spent at checkout', [[STORE_CREDIT, s.amount, 0], [ctrl, 0, s.amount]]);
   }
 
   // Returns
-  const givenBack = { tcs: 0, tds: 0 };
   for (const [i, ret] of (f.returns ?? []).entries()) {
     const tag = `return ${i + 1} (${ret.kind})`;
     const fullReturn = ret.kind === 'rto';                      // never delivered: the whole sale ends
@@ -350,14 +318,6 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
         balancing.push({ type: 'return_fee_invoice', amount: ret.returnFee, reason: 'return fee kept from the customer' });
         voucher(ret.date, 'invoice', 'erp', undefined, `${tag}: return fee`, [
           [ctrl, ret.returnFee, 0], [SALES, 0, p.taxable, 'return_fee'], ...gst(p.tax, 'credit', 'output')]);
-      }
-      // The TCS and TDS on what came back are given back with the credit note.
-      if (rates) {
-        const part = heldOn(r2(ret.goodsReturned + (fullReturn ? f.codFee : 0)));
-        const tcs = take(part.tcs, r2(accrued.tcs - givenBack.tcs)), tds = take(part.tds, r2(accrued.tds - givenBack.tds));
-        givenBack.tcs = r2(givenBack.tcs + tcs); givenBack.tds = r2(givenBack.tds + tds);
-        voucher(ret.date, 'tcs_tds', 'erp', undefined, `${tag}: TCS and TDS given back`, [
-          [ctrl, r2(tcs + tds), 0], [tcsLedger(ret.date), 0, tcs], [tdsLedger(ret.date), 0, tds]]);
       }
     }
     // Store credit actually issued (and anything taken back)
@@ -430,7 +390,7 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
     } else if (net > 0 && market) {
       // A marketplace pays later (Myntra about 15 days after delivery, Nykaa monthly), net of its fees, TCS and
       // TDS: until that settlement is matched the sale is owed.
-      exceptions.push({ type: 'awaiting_settlement', amount: net, reason: `${market.label} ${rates ? `owes ${net.toFixed(2)} for this sale after TCS and TDS` : `collected ${net.toFixed(2)} for this sale`} and has not paid us yet${market.pays ? ` (${market.pays})` : ''}` });
+      exceptions.push({ type: 'awaiting_settlement', amount: net, reason: `${market.label} collected ${net.toFixed(2)} for this sale and has not paid us yet${market.pays ? ` (${market.pays})` : ''}` });
     } else if (net > 0 && f.codFee > 0 && !(f.returns ?? []).length && !f.delivered) {
       const days = opts.today ? Math.max(0, Math.round((Date.parse(opts.today) - Date.parse(f.invoiceDate ?? f.saleDate)) / 86_400_000)) : 0;   // counted from the invoice (dispatch), not the order
       exceptions.push({ type: 'in_transit', amount: net, reason: `COD parcel not delivered yet, invoiced ${days} day${days === 1 ? '' : 's'} ago${days > 15 ? ' (long overdue: check with the courier)' : ''}` });

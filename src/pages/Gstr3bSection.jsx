@@ -502,9 +502,9 @@ export function Gstr3bView({ r, months, month, onMonth, onExport, loading, error
             </Collapsible>
           </Section>
 
-          <Section n="3" title="TCS and TDS deducted by Myntra" caption="On this month's Myntra sales, less what came back.">
+          <Section n="3" title="TCS and TDS deducted by Myntra" caption="From the settlements the ERP has booked this month.">
             <div className="grid grid-cols-2 gap-3 max-w-xl">
-              <StatCard label="TCS (section 52, GST)" value={inr(r.tcs.tcs, 2)} sub={`${r.tcs.tcsLines} ledger line${r.tcs.tcsLines === 1 ? '' : 's'}`} />
+              <StatCard label="TCS (section 52, GST)" value={inr(r.tcs.tcs, 2)} sub={`${r.tcs.tcsLines} settlement line${r.tcs.tcsLines === 1 ? '' : 's'}`} />
               <StatCard label="TDS (section 194-O, income tax)" value={inr(r.tcs.tds, 2)} sub="not a GST item" />
             </div>
             <div className="text-xs text-stone-600 leading-relaxed">Myntra pays the TCS it collected to the government and reports it, so it should appear as a credit in your electronic <b>cash</b> ledger on the portal. Compare the two. How it reaches your return is for your accountant: this screen does not count it as a payment of tax.</div>

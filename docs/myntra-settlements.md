@@ -67,19 +67,6 @@ The paisa the three-decimal figures leave over goes in the TCS line: there is no
 Tally export: not built yet. The owner decided (4 Nov 2026) the file carries **one voucher per payout** (all orders' lines, order numbers
 on each line, one bank line equal to the statement), not one per order; the ledger keeps the per-order shares so every order proves itself.
 
-## TCS and TDS from November: booked on the sale (23 Dec 2026)
-
-Myntra holds back TCS 0.5% and TDS 0.1% of each item's taxable value; every payout line carries exactly these rates on the value Myntra
-paid on (checked on all of October's). Orders **sold from 1 Nov 2026** (`WITHHOLDING_FROM` in `_shared/ledger.ts`) book them when sold, as
-a `tcs_tds` journal on the sale date (Dr TCS, Dr TDS / Cr `Myntra receivable`), and give them back on the credit note's date. The payout
-then does not book them again: only what differs from the sale's figures (a stray paisa, or Myntra paying on another value) still shows
-there. So the month's TCS is in the ledger whether or not Myntra has paid, and GSTR-3B reads it by sale month. Orders sold earlier keep
-TCS and TDS on the payout: October is closed.
-
-**Which reports to upload.** Only one is needed, once a month: **Payments > Payment Reports > Monthly Reports >
-`Settled_Report_(Revamped)`** (the payouts). The `GSTR report Packed / RT / RTO` files are not used: they work TCS out on what the
-customer paid (including Myntra's own fees) and still show TDS at 1%, neither of which is what Myntra deducts.
-
 ## Order stages
 
 - no payout booked: `awaiting_settlement` (open).
