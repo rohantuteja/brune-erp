@@ -233,7 +233,7 @@ function MyntraPayouts({ payouts }) {
                 <td className="py-1 px-2 font-mono text-[10px] break-all">{q.utr.split('/').pop()}</td>
                 <td className="py-1 px-2 text-right tabular-nums">{q.orders}</td>
                 <td className="py-1 px-2 text-right tabular-nums whitespace-nowrap">{inr(q.net)}</td>
-                <td className={`py-1 px-2 ${tone}`}>{label}{q.state === 'differs' && q.diff != null ? `: the bank credit is ${inr(Math.abs(q.diff))} ${q.diff < 0 ? 'less' : 'more'}` : ''}</td>
+                <td className={`py-1 px-2 ${tone}`}>{label}{q.state === 'differs' && q.diff != null ? `: the bank credit is ${inr(Math.abs(q.diff))} ${q.diff < 0 ? 'less' : 'more'}` : ''}{q.together ? ': together with the other transfer of that day' : ''}</td>
               </tr>
             );
           })}

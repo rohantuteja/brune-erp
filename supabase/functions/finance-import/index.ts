@@ -26,7 +26,7 @@ import { CORS, cronKeyValid, json, requireAdmin } from '../_shared/shopify-admin
 import { fileKind, parseBankRows, parseCardText, xlsxRows, xlsxSheets, type ParsedStatement } from '../_shared/statements.ts';
 import { BUCKETS, classify, lineKeys, type Ctx, type Line, type NoteRule, type Payout, type Rule } from '../_shared/bank-match.ts';
 import { parseGokwikReport, payoutsOf } from '../_shared/gokwik-report.ts';
-import { isXlsx, parsePaymentDetails, parseSettledReport, payoutsOf as myntraPayoutsOf, tieToBank, type ParsedSettlement, type SettlementLine } from '../_shared/myntra-settlement.ts';
+import { isXlsx, parsePaymentDetails, parseSettledReport, payoutsOf as myntraPayoutsOf, tiePayouts, type ParsedSettlement, type SettlementLine } from '../_shared/myntra-settlement.ts';
 import { matchTopUps, VELOCITY_RECHARGE_BUCKET } from '../_shared/velocity-ledger.ts';
 
 const CHUNK = 200;
@@ -215,7 +215,7 @@ async function uploadMyntra(admin: any, body: any) {
   }
   const banks = (await fetchAll<any>((f, t) => admin.from('finance_lines').select('id, txn_date, credit, remarks').gt('credit', 0).ilike('remarks', '%MYNTRA DESIGNS%').order('id').range(f, t)))
     .map(b => ({ id: Number(b.id), txn_date: String(b.txn_date), credit: Number(b.credit), remarks: String(b.remarks) }));
-  const payouts = myntraPayoutsOf(stored).map(p => { const t = tieToBank(p, banks); return { utr: p.utr, settled_on: p.settled_on, orders: p.orders, lines: p.lines, net: p.net, state: t.state, bank_credit: t.bank?.credit ?? null, bank_date: t.bank?.txn_date ?? null, diff: t.diff ?? null }; });
+  const payouts = tiePayouts(myntraPayoutsOf(stored), banks).map(p => ({ utr: p.utr, settled_on: p.settled_on, orders: p.orders, lines: p.lines, net: p.net, state: p.state, bank_credit: p.bank?.credit ?? null, bank_date: p.bank?.txn_date ?? null, diff: p.diff ?? null, together: !!p.together }));
   const matched = await rematch(admin);
   const count = (s: string) => payouts.filter(p => p.state === s).length;
   return json({

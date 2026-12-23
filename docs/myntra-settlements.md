@@ -112,3 +112,10 @@ dated when the parcel is received), so:
 - the GSTR-3B sheet shows the filed figure.
 
 TDS (section 194-O, 0.1%) is income tax: it stays as the payouts deduct it.
+
+## Two transfers that only add up together (23 Dec 2026)
+
+On 5 November Myntra paid ₹1,251 less on one transfer and ₹1,251 more on the other (online-paid and COD) than its report lists; the two
+totals matched. `tiePayouts` proves such transfers together: all the differing transfers of one settlement date, each in the bank, whose
+differences add to nil (to the paisa). They are booked as one payout (one Tally receipt for the two bank lines) under a joint reference
+(the first UTR plus the other's last six characters). Each order is still booked with its own figures from the report.

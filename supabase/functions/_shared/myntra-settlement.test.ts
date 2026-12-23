@@ -2,7 +2,7 @@
 // The shapes and the sums are Myntra's real October 2026 ones; invoice numbers, order ids and UTRs are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allocateShares, gap, isXlsx, parsePaymentDetails, parseSettledReport, payoutsOf, settlementFacts, settlementFingerprint, tieToBank, utrKey, type BankCredit, type SettlementLine } from './myntra-settlement.ts';
+import { allocateShares, gap, isXlsx, jointRef, parsePaymentDetails, parseSettledReport, payoutsOf, settlementFacts, settlementFingerprint, tiePayouts, tieToBank, utrKey, type BankCredit, type SettlementLine } from './myntra-settlement.ts';
 import { buildOrderLedger, fyLabel, settlementLines, BANK, GATEWAY_FEE, GST_INPUT_IGST, MYNTRA, MYNTRA_COMMISSION, MYNTRA_RETURN_FEE, type Facts, type MyntraSettlement } from './ledger.ts';
 
 // ── The monthly settled report ───────────────────────────────────────────────────────────────────────────────────────
@@ -136,6 +136,26 @@ test('settlementFacts: only payouts proved by a bank credit on or after the cuto
   assert.equal(settlementFacts(THE_PAYOUT, [bank(1075.34)], '2026-11-01').facts.size, 0);            // money received before the cutoff is never touched
   assert.equal(settlementFacts(THE_PAYOUT, [bank(999)], '2026-10-01').facts.size, 0);                // the total differs: nothing is booked
   assert.equal(settlementFacts(THE_PAYOUT, [], '2026-10-01').facts.size, 0);                          // not in the bank statement yet
+});
+
+const U1 = 'NFT-/XUTR/DEUTH0TEST00PREPAIDX', U2 = 'NFT-/XUTR/DEUTH0TEST00POSTPDX';
+const TWO = [line('I0000TEST000047', 'forward', 1259.423, { utr: U1 }), line('I0000TEST000058', 'forward', 1159.994, { utr: U2 })];
+const twoBanks = (a: number, b: number) => [bank(a, 'NEFT-DEUTH0TEST00PREP-MYNTRA DESIGNS PRIVATE LIMITED', '2026-11-05', 1), bank(b, 'NEFT-DEUTH0TEST00POST-MYNTRA DESIGNS PRIVATE LIMITED', '2026-11-05', 2)];
+
+test('two transfers of a day with an amount moved between them are proved together and booked as one', () => {
+  const banks = twoBanks(1009.42, 1409.99);                                        // 250.00 moved from the first to the second
+  assert.deepEqual(TWO.map(l => tieToBank({ utr: l.utr, net: Math.round(l.net * 100) / 100 }, banks).state), ['differs', 'differs']);
+  const { facts, payouts } = settlementFacts(TWO, banks, '2026-10-01');
+  assert.deepEqual(payouts.map(p => p.state), ['tied', 'tied']);
+  const booked = [...facts.values()].flat();
+  assert.deepEqual([...new Set(booked.map(m => m.utr))], [jointRef([U2, U1].sort())]);
+  assert.ok(jointRef([U1, U2]).length <= 32);
+  assert.equal(Math.round(booked.flatMap(m => m.lines).reduce((s, l) => s + l.share, 0) * 100) / 100, 2419.41);
+});
+
+test('transfers that do not add up together stay unbooked', () => {
+  assert.equal(settlementFacts(TWO, twoBanks(1009.42, 1409.98 - 1), '2026-10-01').facts.size, 0);
+  assert.deepEqual(tiePayouts(payoutsOf(TWO), twoBanks(1009.42, 1409.99).slice(0, 1)).map(p => p.state).sort(), ['differs', 'not_in_bank']);
 });
 
 // ── The ledger's side ────────────────────────────────────────────────────────────────────────────────────────────────
