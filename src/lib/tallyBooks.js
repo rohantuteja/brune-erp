@@ -76,7 +76,7 @@ export function purchaseVoucher({ bill: b, vendor: v, tds, net, parked = false }
   const items = lines.map(l => ({ unit: unitOf(l), name: BOOKS.items[unitOf(l)], qty: Number(l.qty), rate: Number(l.rate), amount: Number(l.amount), hsn: l.hsn || l.sac || '', description: l.description || '' }));
   const itemsTotal = items.reduce((s, i) => s + i.amount, 0);
   const asItems = v.booking === 'purchase' && items.length > 0 && items.every(i => i.name && i.qty > 0 && Number.isFinite(i.amount)) && Math.abs(itemsTotal - subtotal) <= 1;
-  const ledger = asItems || v.booking === 'purchase' ? BOOKS.purchaseLedger : v.expense_ledger;
+  const ledger = asItems || v.booking === 'purchase' ? BOOKS.purchaseLedger : b.expense_ledger || v.expense_ledger;   // one bill may be booked apart from the supplier's usual ledger
   if (!ledger) return { problem: `${v.name} ${b.invoice_no}: the supplier has no expense ledger` };
   if (!v.tally_ledger_name) return { problem: `${v.name} ${b.invoice_no}: the supplier has no Tally ledger` };
 
@@ -221,6 +221,18 @@ export function classifyBankLines({ lines, buckets, vendors, payeeLinks, timelin
     return hits;
   };
 
+  // A payment filed under a supplier's EXPENSE ledger ("Packaging Expenses") whose amount is one of that supplier's invoices (to the rupee) pays the invoice:
+  // the cost is already booked by the purchase voucher, so booking the payment as an expense too would count it twice.
+  const paysInvoiceOf = (line) => {
+    const day = String(line.txn_date).slice(0, 10), hits = [];
+    for (const [vid, list] of billsOf) {
+      const v = vendorById.get(vid);
+      if (v?.expense_ledger !== line.bucket) continue;
+      if (list.some(t => t.bill.invoice_date >= shift(day, -60) && t.bill.invoice_date <= shift(day, 45) && Math.abs(paise(t.net) - paise(line.debit)) <= 100)) hits.push(v);
+    }
+    return hits.length === 1 ? hits[0] : null;
+  };
+
   for (const l of lines || []) {
     const day = String(l.txn_date).slice(0, 10);
     if (day < start || day >= next) continue;
@@ -244,6 +256,7 @@ export function classifyBankLines({ lines, buckets, vendors, payeeLinks, timelin
       if (vendor) { out.payments.push({ line: l, vendor, ledger: vendor.tally_ledger_name }); continue; }
       continue;
     }
+    if (!vendor && !needsSupplier) vendor = paysInvoiceOf(l);
     out.payments.push({ line: l, vendor, ledger: vendor ? vendor.tally_ledger_name : l.bucket });
   }
   // Second look at the lines no exact amount placed: the payee was matched to a supplier on another line this run, or its name says which supplier it is.

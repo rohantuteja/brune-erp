@@ -260,8 +260,10 @@ async function loadContext(admin: any): Promise<Ctx> {
   const notes: NoteRule[] = noteRows.map(n => ({ note: n.note, bucket: n.bucket, learned: n.origin === 'learned' }));
   // Top-ups Velocity's wallet ledger shows: they prove the bank payments that funded the wallet.
   const wallet = await fetchAll<any>((f, t) => admin.from('velocity_wallet_lines').select('line_key, txn_at, txn_date, amount').eq('kind', 'recharge').order('id').range(f, t));
+  // Headings the owner made himself on the Bank & card page: his rules and notes may point to them.
+  const added = await fetchAll<any>((f, t) => admin.from('finance_buckets').select('name, needs_bill').order('name').range(f, t));
   return {
-    payouts, rules, notes,
+    payouts, rules, notes, added: added.map(b => ({ name: b.name, needs_bill: !!b.needs_bill })),
     topups: wallet.map(w => ({ key: w.line_key, at: String(w.txn_at).replace('T', ' ').slice(0, 19), date: w.txn_date, amount: Number(w.amount) })),
     invoices: invoices.map(i => ({ vendor: i.vendor, invoice_no: i.invoice_no, invoice_date: i.invoice_date, period: i.period, subtotal: Number(i.subtotal), tax: Number(i.tax), total: Number(i.total) })),
   };

@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { localToday } from '../lib/constants';
 import { accountingStart, fetchGstMonth } from '../lib/gstData';
-import { buildGstReport, stateTable, monthsBetween, monthLabel, CHANNEL_LABEL, ecoGstinOf } from '../lib/gstReport';
+import { buildGstReport, stateTable, monthsBetween, monthBounds, monthLabel, CHANNEL_LABEL, ecoGstinOf } from '../lib/gstReport';
+import { fetchWholesale } from '../lib/manualEntries';
 import { buildGstSheets, gstFileName, marketplacesIn } from '../lib/gstWorkbook';
 import { downloadXlsx } from '../lib/xlsxWrite';
 import { Collapsible, Pagination, Pills, StatCard, useUrlParams } from '../components/AnalyticsKit';
@@ -82,7 +83,7 @@ const docColumns = (extra = []) => [
 ];
 
 // ── The report for one month (no data loading here: the container passes a built report) ──────────────────────────
-export function GstReportView({ report, channel: asked, onChannel, months, month, onMonth, onExport, loading, error, onReload }) {
+export function GstReportView({ report, channel: asked, onChannel, months, month, onMonth, onExport, loading, error, onReload, wholesale = [] }) {
   const pills = useMemo(() => report ? channelPills(report) : [], [report]);
   const channel = pills.some(x => x.id === asked) ? asked : 'all';
   const markets = report ? marketplacesIn(report).map(m => m.label) : [];
@@ -121,6 +122,11 @@ export function GstReportView({ report, channel: asked, onChannel, months, month
       </div>
 
       {error && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">{error}</div>}
+      {wholesale.length > 0 && (
+        <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+          Wholesale invoices are not in the figures below (they are B2B, GSTR-1 <b>Table 4</b>): {wholesale.map(i => `${i.number} to ${i.party}, taxable ${inr(i.taxable)}, GST ${inr(i.cgst + i.sgst + i.igst, 2)}`).join('; ')}.
+        </div>
+      )}
       {loading && !report && <div className="text-sm text-stone-500 px-1 py-6">Loading {monthLabel(month)}…</div>}
 
       {report && T && (
@@ -243,6 +249,7 @@ export default function GstSection({ showToast }) {
   const [p, setP] = useUrlParams(URL_DEFAULTS);
   const [start, setStart] = useState(null);
   const [data, setData] = useState(null);
+  const [wholesale, setWholesale] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -254,7 +261,10 @@ export default function GstSection({ showToast }) {
   const load = useCallback(async () => {
     if (!month) return;
     setLoading(true); setError('');
-    try { setData({ month, ...(await fetchGstMonth(supabase, month)) }); }
+    try {
+      setData({ month, ...(await fetchGstMonth(supabase, month)) });
+      setWholesale(await fetchWholesale(supabase, monthBounds(month)));
+    }
     catch (err) { setError(`Could not load ${monthLabel(month)}: ${err.message}`); showToast?.('Could not load the GST figures', 'error'); }
     setLoading(false);
   }, [month, showToast]);
@@ -266,6 +276,6 @@ export default function GstSection({ showToast }) {
   if (!month) return <div className="text-sm text-stone-500 px-1 py-6">Loading…</div>;
   return (
     <GstReportView report={report} channel={p.gchan} onChannel={(c) => setP({ gchan: c })} months={months} month={month}
-      onMonth={(m) => setP({ gmonth: m })} onExport={exportXlsx} loading={loading} error={error} onReload={load} />
+      onMonth={(m) => setP({ gmonth: m })} onExport={exportXlsx} loading={loading} error={error} onReload={load} wholesale={wholesale} />
   );
 }

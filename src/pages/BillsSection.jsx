@@ -343,6 +343,9 @@ function BillDetail({ bill, vendors, ledgers, onClose, onChanged, showToast }) {
               <Checks checks={bill.checks} />
             </div>
             {vendors.find(v => v.id === bill.vendor_id)?.booking === 'tie_out' && bill.status !== 'void' && <TieOutPanel bill={bill} onChanged={onChanged} showToast={showToast} />}
+            {bill.status === 'accepted' && vendors.find(v => v.id === bill.vendor_id)?.booking === 'expense' && (
+              <BookedUnder bill={bill} vendor={vendors.find(v => v.id === bill.vendor_id)} ledgers={ledgers} onChanged={onChanged} showToast={showToast} />
+            )}
             {bill.accepted_anyway && <div className="text-[11px] text-amber-900">Accepted with a failed check: {bill.accepted_anyway}</div>}
             {bill.void_reason && <div className="text-[11px] text-stone-600">Voided: {bill.void_reason}</div>}
 
@@ -386,6 +389,39 @@ function BillDetail({ bill, vendors, ledgers, onClose, onChanged, showToast }) {
 }
 
 // ── Vendors ─────────────────────────────────────────────────────────────────────────────────────
+/** This one bill under a different expense ledger than the supplier's usual one. */
+function BookedUnder({ bill, vendor, ledgers, onChanged, showToast }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [value, setValue] = useState(bill.expense_ledger ?? '');
+  const groups = useMemo(() => expenseGroups(ledgers, value), [ledgers, value]);
+  const save = async (next) => {
+    setBusy(true); setError('');
+    const { error: e } = await supabase.rpc('vendor_invoice_ledger_set', { p_id: bill.id, p_ledger: next || null });
+    setBusy(false);
+    if (e) { setError(e.message); return; }
+    setValue(next);
+    showToast?.(next ? `${bill.invoice_no} is booked under ${next}` : `${bill.invoice_no} is back under the supplier’s usual ledger`, 'success');
+    onChanged();
+  };
+  return (
+    <div className="rounded-md border border-stone-200 p-3 space-y-1">
+      <label className="block text-[11px] text-stone-600">This bill is booked under
+        <select value={value} onChange={e => save(e.target.value)} disabled={busy} className={`${field} w-full mt-0.5`}>
+          <option value="">The supplier’s usual ledger ({vendor.expense_ledger || 'none chosen'})</option>
+          {groups.map(g => (
+            <optgroup key={g.under} label={g.under}>
+              {g.items.map(l => <option key={l.name} value={l.name}>{l.name}</option>)}
+            </optgroup>
+          ))}
+        </select>
+      </label>
+      <div className="text-[11px] text-stone-500">Only this bill changes. To change every bill of {vendor.name}, edit the vendor.</div>
+      {error && <div role="alert" className="text-xs text-red-700">{error}</div>}
+    </div>
+  );
+}
+
 /** The vendors table's one-line verdict on its Tally ledger: in Tally, to be renamed there, to be created, or not there at all. */
 function VendorLedgerLine({ v, ledgers }) {
   const note = ledgerNote(v.tally_ledger_name, ledgers);
@@ -478,7 +514,7 @@ function BillRow({ b, onOpen, tieOutDue }) {
   return (
     <tr onClick={() => onOpen(b)} className="border-b border-stone-100 align-top hover:bg-stone-50 cursor-pointer">
       <td className="py-2 px-2 whitespace-nowrap text-stone-600">{fmtDate(b.invoice_date)}</td>
-      <td className="py-2 px-2 min-w-[200px]"><div className="text-stone-900">{b.vendor}</div><div className="text-[11px] text-stone-500 break-all">{b.invoice_no}{b.opening ? ' · opening' : ''}</div></td>
+      <td className="py-2 px-2 min-w-[200px]"><div className="text-stone-900">{b.vendor}</div><div className="text-[11px] text-stone-500 break-all">{b.invoice_no}{b.opening ? ' · opening' : ''}{b.expense_ledger ? ` · booked under ${b.expense_ledger}` : ''}</div></td>
       <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap"><div className="text-stone-900">{inr(b.total)}</div><div className="text-[11px] text-stone-500">{inr(b.subtotal)} + {inr(b.tax)}</div></td>
       <td className="py-2 px-2"><StatusBadge status={b.status} />{failedChecks(b).length > 0 && b.status === 'review' && <div className="text-[11px] text-amber-800 mt-0.5">{failedChecks(b).length} check{failedChecks(b).length === 1 ? '' : 's'} failed</div>}</td>
       <td className="py-2 px-2 text-[11px] text-stone-500 whitespace-nowrap">{b.file_path ? 'PDF kept' : '—'}{tieOutDue && <div className="text-amber-800">tie-out to do</div>}</td>
@@ -512,7 +548,7 @@ export default function BillsSection({ showToast }) {
     setLoading(true); setError('');
     try {
       const [b, v, l] = await Promise.all([
-        supabase.from('vendor_invoices').select('id, vendor, vendor_id, invoice_no, invoice_date, period_from, period_to, subtotal, tax, total, tax_type, tax_rate, kind, status, opening, supplier_gstin, checks, file_path, file_name, confirmed_by_name, confirmed_at, edited, accepted_anyway, void_reason, imported_at, place_of_supply').order('invoice_date', { ascending: false }).order('id', { ascending: false }),
+        supabase.from('vendor_invoices').select('id, vendor, vendor_id, invoice_no, invoice_date, period_from, period_to, subtotal, tax, total, tax_type, tax_rate, kind, status, opening, supplier_gstin, checks, file_path, file_name, confirmed_by_name, confirmed_at, edited, accepted_anyway, void_reason, imported_at, place_of_supply, expense_ledger').order('invoice_date', { ascending: false }).order('id', { ascending: false }),
         supabase.from('vendors').select('id, name, tally_ledger_name, gstin, pan, state_code, booking, expense_ledger, auto_accept, active, note, ledger_new').order('name'),
         supabase.from('tally_ledgers').select('name, under, section, role, status, renamed_from').order('name'),
       ]);

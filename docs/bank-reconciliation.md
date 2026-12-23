@@ -73,3 +73,15 @@ Each upload on the Bank & card and Velocity wallet pages has a **Delete** button
 ## The sweep FD and cash withdrawals (19 Nov 2026, migration 055)
 The ICICI current account has a **sweep FD** (`FDR (022510011444)`, a ledger the accountant already has under Investments, with `Interest on FDRs` as its income: he adds the interest to the FD ledger, ₹64,356 in April to September). When the current account runs short the bank moves money from the FD ("022510011444: Rev Sweep From"), and it closes small FD slices ("022510011444: Closure Proceeds"). These are movements between the owner's own accounts, never income or expense: bucket **`FDR (022510011444)`** (kind transfer), and the Tally file gets Dr ICICI Bank / Cr FDR (022510011444). A cash withdrawal at the bank ("CAM/.../CASH WDL/...") goes to bucket **`Cash`** (Dr Cash / Cr ICICI Bank). Two "contains" rules of the owner's own file them (`022510011444`, `CASH WDL`); the engine only honours a rule whose bucket is in `BUCKETS`, so **the `finance-import` function must be redeployed from this code** for new lines to file themselves (the first eight, 1 to 11 Nov, were filed by hand through the logged path: ₹4,25,000 reverse sweeps, ₹4,747 closure proceeds, ₹20,000 cash). Interest the FD pays out is also a credit to the FD ledger, as the accountant keeps interest on it.
 Also corrected: the directors' payee rules had been remembered under `Salary Payable` on 6 Nov, which counted their ₹50,000 each as staff salary; they now settle `Director Salary Payable- ...` (the note word `fsalary` no longer points at staff salary in the owner's note list). October's staff salary, from the first days of November, is ₹1,03,852 (five payments).
+
+## Your own headings, saved rules, and Cashfree (23 Dec 2026, migration 066)
+
+- **Headings:** Bank & card → *Headings* adds one (a ledger Tally already has, or a new name with its Tally group, which the next export creates): `finance_bucket_add`.
+  The matching reads them from `finance_buckets` (`Ctx.added`), so rules and note words can point to them without a code change. A customer's own ledger is such a heading.
+- **Saved payee rules** are listed there and can be removed (`finance_rule_delete`, then a re-match).
+- **Not a company expense:** `Personal (not a company expense)` is for a **card** charge. A payment from the company bank account can never be filed where it makes no
+  entry (only a returned or reversed pair): the bank balance would not agree. `finance_line_assign` and `finance_note_set` refuse it.
+- **A Cashfree handle names nobody** (any company is paid through it). The three saved masked rules to the Velocity wallet were removed; a payment is Velocity's when
+  the payee says Velocity / shipfast, or a Cashfree payment with no other word on it is proved by the wallet ledger. Otherwise the note word decides: `shipping` →
+  the wallet, `packaging` → Packaging Expenses (`mayBeVelocity` in `_shared/velocity-ledger.ts`).
+

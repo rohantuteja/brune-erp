@@ -357,3 +357,20 @@ test('what the gateway took from its payouts settles the gateway\'s own bills: t
   const none = buildBooks({ ...month, bills: gb, vendors: [...vendors, gk], handled: [], bankLines: [], buckets, payeeLinks: [] });
   assert.deepEqual(none.unpaid.filter(u => u.vendor === 'GoKwik').map(u => u.left).sort((a, b) => a - b), [845, 7231]);
 });
+
+test('a payment under a supplier\'s expense ledger that equals one of its invoices settles the invoice, not the expense again', () => {
+  const vendors = [{ id: 10, name: 'Box Supplier', tally_ledger_name: 'Box Supplier Pvt Ltd', expense_ledger: 'Packaging Expenses' }];
+  const timeline = [{ bill: { id: 1, invoice_date: '2026-11-30' }, vendor: vendors[0], net: 1009 }];
+  const line = (id, debit) => ({ id, txn_date: '2026-11-30', debit, credit: 0, status: 'matched', bucket: 'Packaging Expenses', remarks: 'UPI/1/packaging/XXn.cf@axisban//I', payee: 'xxncf', note: 'packaging' });
+  const out = classifyBankLines({ lines: [line(1, 1008.9), line(2, 1250)], buckets: [{ name: 'Packaging Expenses', kind: 'expense', needs_bill: false }], vendors, payeeLinks: [], timeline, start: '2026-10-01', next: '2026-12-01' });
+  assert.deepEqual(out.payments.map(p => [p.line.id, p.ledger]), [[1, 'Box Supplier Pvt Ltd'], [2, 'Packaging Expenses']]);
+});
+
+test('one bill can be booked under a different expense ledger than the supplier usually has', () => {
+  const vendor = { id: 1, name: 'Chat Tool', booking: 'expense', tally_ledger_name: 'Chat Tool Pvt Ltd', expense_ledger: 'Software Expenses @ 18%' };
+  const bill = { id: 9, vendor_id: 1, invoice_no: 'CT-1', invoice_date: '2026-11-11', subtotal: 1000, tax: 180, total: 1180, tax_type: 'IGST' };
+  const booked = (b) => purchaseVoucher({ bill: b, vendor, tds: 0, net: 1180 }).voucher.lines.find(l => l.debit === 1000).account;
+  assert.equal(booked(bill), 'Software Expenses @ 18%');
+  assert.equal(booked({ ...bill, expense_ledger: 'Marketing Expenses' }), 'Marketing Expenses');
+});
+

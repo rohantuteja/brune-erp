@@ -577,7 +577,7 @@ export default function Gstr3bSection({ showToast }) {
 
   const r = useMemo(() => fresh ? buildGstr3b({
     month, gst: buildGstReport({ month, ...fresh.gst }), ownGstin: fresh.ownGstin, bills: fresh.bills, vendors: fresh.vendors,
-    ledgerInput: fresh.ledgerInput, trueups: fresh.trueups, tcsRows: fresh.tcsRows, twoB, opening, openingLabel: resolved.text, handled: fresh.handled,
+    ledgerInput: fresh.ledgerInput, trueups: fresh.trueups, tcsRows: fresh.tcsRows, twoB, opening, openingLabel: resolved.text, handled: fresh.handled, wholesale: fresh.wholesale,
   }) : null, [fresh, month, twoB, opening, resolved.text]);
 
   const exportXlsx = () => { try { downloadXlsx(gstr3bFileName(r), buildGstr3bSheets(r)); } catch (err) { showToast?.(`Could not make the Excel file: ${err.message}`, 'error'); } };

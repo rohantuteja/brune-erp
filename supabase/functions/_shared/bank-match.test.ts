@@ -177,6 +177,23 @@ test('a payment to a Velocity wallet handle is proved by the wallet ledger: same
   assert.equal(one(bank('2026-09-07', 'UPI/4/UPI Pay/someone@ybl//ICI4', { debit: 10000 }), ctx).kind, 'unknown');
 });
 
+test('a Cashfree handle alone is not Velocity: the entry decides, unless the wallet ledger proves the top-up', () => {
+  const ctx: Ctx = { ...empty, topups: [{ key: 't1', at: '2026-11-30 10:00:00', date: '2026-11-30', amount: 1008.9 }], notes: [{ note: 'packaging', bucket: 'Packaging Expenses', learned: true }, { note: 'shipping', bucket: 'Velocity Prepaid Recharge Account', learned: true }] };
+  const packaging = one(bank('2026-11-30', 'UPI/1/packaging/XXn.cf@axisban//ICI1', { debit: 1008.9 }), ctx);       // the same amount as a top-up, the entry says packaging
+  assert.equal(packaging.bucket, 'Packaging Expenses');
+  assert.equal(packaging.status, 'matched');
+  assert.equal(one(bank('2026-11-30', 'UPI/2/UPI Pay/XXn.cf@axisban//ICI2', { debit: 500 }), ctx).status, 'needs_review');   // no proof, no word: a person decides
+  assert.equal(one(bank('2026-11-30', 'UPI/3/shipping/XXn.cf@axisban//ICI3', { debit: 500 }), ctx).bucket, 'Velocity Prepaid Recharge Account');
+});
+
+test("a heading the owner made himself is one a rule or a note word can point to, and a card charge of his own makes no entry", () => {
+  const ctx: Ctx = { ...empty, added: [{ name: 'Studio Expenses', needs_bill: true }], rules: [{ id: 1, match_type: 'contains', pattern: 'PHOTO STUDIO', bucket: 'Studio Expenses' }, { id: 2, match_type: 'contains', pattern: 'PLAYSTATION', bucket: 'Personal (not a company expense)' }] };
+  const a = one(bank('2026-11-02', 'UPI/1/x/PHOTO STUDIO//ICI1', { debit: 100 }), ctx);
+  assert.deepEqual([a.bucket, a.needs_bill], ['Studio Expenses', true]);
+  assert.equal(one(bank('2026-11-02', 'UPI/1/x/PHOTO STUDIO//ICI1', { debit: 100 }), { ...ctx, added: [] }).bucket, null);      // a bucket nobody knows is not used
+  assert.equal(one({ ...bank('2026-11-03', 'PLAYSTATION NETWORK', { debit: 100 }), account_kind: 'card' }, ctx).bucket, 'Personal (not a company expense)');
+});
+
 test('a GoKwik line on the bank is a payment to GoKwik, while on the card it is the KwikChat subscription', () => {
   assert.equal(one(bank('2026-09-20', 'NEFT-GOKWIK TECHNOLOGIES-INV 77', { debit: 5900 })).bucket, 'Payment Gateway Expenses');
   assert.equal(one(card('2026-08-25', 'GOKWIK NEW DELHI IN', { debit: 1180 })).bucket, 'Goexcelsior Private Limited');

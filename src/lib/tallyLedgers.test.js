@@ -7,13 +7,14 @@ const rows = [
   { name: 'Customer (order control)', under: 'Sundry Debtors', status: 'will_create' },
   { name: 'Myntra receivable (order control)', under: 'Sundry Debtors', status: 'will_create' },
   { name: 'Myntra Commission', under: 'Indirect Expenses', status: 'will_create' },
-  { name: 'Tax Collected at source 26-27', under: 'Current Assets', status: 'will_create' },
+  { name: 'Goodwill credits', under: 'Indirect Expenses', status: 'will_create' },
+  { name: 'Tax Collected at source 26-27', under: 'Current Assets', status: 'will_create' },   // his Tally calls it TCS Deducted by Myntra-Ecom
   { name: 'COD receivable (Velocity)', under: 'Sundry Debtors', status: 'will_rename', renamed_from: 'Outstanding COD Sales White Wizzard' },
 ];
 
 test('only the ledgers still to create go in the file, each under its group', () => {
   const { file, create, rename } = buildLedgersFile(rows);
-  assert.deepEqual(file.tallymessage.map(m => [m.name, m.parent]), [['Customer (order control)', 'Sundry Debtors'], ['Myntra Commission', 'Indirect Expenses'], ['Myntra receivable (order control)', 'Sundry Debtors'], ['Tax Collected at source 26-27', 'Current Assets']]);
+  assert.deepEqual(file.tallymessage.map(m => [m.name, m.parent]), [['Customer (order control)', 'Sundry Debtors'], ['Goodwill credits', 'Indirect Expenses'], ['Myntra Commission', 'Indirect Expenses'], ['Myntra receivable (order control)', 'Sundry Debtors']].sort((a, b) => a[0].localeCompare(b[0])));   // the TCS ledger is his own: never sent);
   assert.equal(create.length, 4);
   assert.deepEqual(rename.map(r => r.name), ['COD receivable (Velocity)']);                  // renames are listed for the accountant, never in the file
 });
@@ -24,7 +25,7 @@ test('the customer control ledgers are bill by bill and unregistered/consumer; p
   assert.equal(m['Customer (order control)'].gstregistrationtype, 'Unregistered/Consumer');
   assert.equal(m['Myntra receivable (order control)'].isbillwiseon, true);
   assert.equal(m['Myntra Commission'].isbillwiseon, undefined);
-  assert.equal(m['Tax Collected at source 26-27'].gstregistrationtype, undefined);
+  assert.equal(m['Goodwill credits'].gstregistrationtype, undefined);
   assert.deepEqual(m['Myntra Commission'].metadata.action, 'Create');
   assert.equal(m['Myntra Commission'].metadata.type, 'Ledger');
 });

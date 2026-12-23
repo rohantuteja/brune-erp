@@ -6,6 +6,7 @@
 import { fetchGstMonth, pages } from './gstData.js';
 import { monthBounds } from './gstReport.js';
 import { prevMonth, readRow } from './gstr3bCredit.js';
+import { fetchWholesale } from './manualEntries.js';
 
 const missing = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
 
@@ -35,6 +36,8 @@ export async function fetchGstr3bMonth(supabase, month) {
   const company = await supabase.from('app_settings').select('value').eq('key', 'company_gstin').maybeSingle();
   const ownGstin = typeof company.data?.value === 'string' ? company.data.value.replace(/"/g, '') : null;
 
+  const wholesale = await fetchWholesale(supabase, { from, next });
+
   let storeMissing = false;
   const file = await supabase.from('gstr2b_files').select('month, gstin, period, generated_on, file_name, source, docs, warnings, doc_count, uploaded_by_name, uploaded_at').eq('month', month).maybeSingle();
   if (file.error) { if (missing(file.error)) storeMissing = true; else throw new Error(file.error.message); }
@@ -51,7 +54,7 @@ export async function fetchGstr3bMonth(supabase, month) {
   const f = file.data;
   const twoB = f ? { source: f.source, fileName: f.file_name, gstin: f.gstin, period: f.period, generatedOn: f.generated_on, docs: f.docs || [], warnings: f.warnings || [], checks: [], uploadedBy: f.uploaded_by_name, uploadedAt: f.uploaded_at } : null;
   const monthRow = readRow(rows.find(x => x.month === month)), prevRow = readRow(rows.find(x => x.month === prevMonth(month)));
-  return { gst, bills, vendors, ledgerInput, tcsRows, trueups, ownGstin, twoB, monthRow, prevRow, storeMissing, handled, ledgerChoices: lc };
+  return { gst, wholesale, bills, vendors, ledgerInput, tcsRows, trueups, ownGstin, twoB, monthRow, prevRow, storeMissing, handled, ledgerChoices: lc };
 }
 
 const fail = (error) => { if (error) throw new Error(error.message); };

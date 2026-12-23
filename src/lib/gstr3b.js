@@ -58,14 +58,17 @@ const avail = (d) => d.itc === 'Y' && !d.rcm ? add(h3(), docHeads(d), signOf(d))
 
 const headOfAccount = (a) => /^igst/i.test(a) ? 'igst' : /^cgst/i.test(a) ? 'cgst' : /^sgst/i.test(a) ? 'sgst' : null;
 
-export function buildGstr3b({ month, gst, ownGstin, bills = [], vendors = [], ledgerInput = [], trueups = [], tcsRows = [], twoB = null, opening = null, openingLabel = '', handled = [] }) {
+export function buildGstr3b({ month, gst, ownGstin, bills = [], vendors = [], ledgerInput = [], trueups = [], tcsRows = [], twoB = null, opening = null, openingLabel = '', handled = [], wholesale = [] }) {
   const own = String(ownGstin ?? '').slice(0, 2);
   const checks = [];
   const note = (level, id, text) => checks.push({ id, level, text });
 
   // ── 1. Outward supplies ──
   const net = gst.totals.all.net;
-  const outward = { taxable: net.taxable, ...h3(net.igst, net.cgst, net.sgst), cess: 0 };
+  // Wholesale invoices (the owner's own entries) are B2B sales the order ledger does not hold: part of 3.1(a), never of Table 3.2.
+  const b2b = wholesale.reduce((s, i) => ({ taxable: r2(s.taxable + i.taxable), igst: r2(s.igst + i.igst), cgst: r2(s.cgst + i.cgst), sgst: r2(s.sgst + i.sgst) }), { taxable: 0, igst: 0, cgst: 0, sgst: 0 });
+  const outward = { taxable: r2(net.taxable + b2b.taxable), ...h3(r2(net.igst + b2b.igst), r2(net.cgst + b2b.cgst), r2(net.sgst + b2b.sgst)), cess: 0 };
+  if (wholesale.length) note('info', 'wholesale', `Table 3.1(a) includes ${wholesale.length} wholesale invoice${wholesale.length === 1 ? '' : 's'} (${wholesale.map(i => i.number).join(', ')}): taxable ${money(b2b.taxable)}, GST ${money(r2(b2b.igst + b2b.cgst + b2b.sgst))}.`);
   outward.tax = total(outward);
   const st = stateTable(gst, 'all');
   const byState = new Map();

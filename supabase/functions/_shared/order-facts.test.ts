@@ -877,6 +877,12 @@ test('Nykaa: an invoiced order is booked on its order day against the Nykaa rece
   assert.equal(l.exceptions[0].reason, 'Nykaa Fashion collected 1161.00 for this sale and has not paid us yet (monthly, net of its charges, TCS and TDS)');
 });
 
+test('Nykaa: an order of 30 November is booked on 1 December (November\'s books were closed without Nykaa sales)', () => {
+  const b = buildMarketplaceFacts({ ...myntra(nykaaOrder({ displayOrderDateTime: ist('2026-11-30T18:00:00') }), myntraInvoice('101098942709100000', '2026-12-01T07:22:00', 1161)), bookFrom: CUTOFF, today: '2026-12-05' });
+  assert.equal(b.facts.saleDate, '2026-12-01');
+  assert.ok(b.notes.some(n => /placed on 2026-11-30: booked on 2026-12-01/.test(n)));
+});
+
 test('Nykaa: the channel is read from the order itself; not invoiced yet = waiting under its Unicommerce code', () => {
   const pending = nykaaOrder({ shippingPackages: [{ code: 'BRUN01462', status: 'CREATED' }] });
   const b = buildMarketplaceFacts({ ...myntra(pending, undefined), today: '2026-12-05' });
