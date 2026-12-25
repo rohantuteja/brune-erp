@@ -34,3 +34,8 @@ test('the rules', () => {
   assert.equal(decide(group(1549), [order('1', 1549)], start).kind, 'review');       // no sign it came back: not reversed on a guess
   assert.equal(decide(group(1500, [], 'Return Prime: Order Return'), [], start).kind, 'review');
 });
+
+test('a returned order refunded with more on top: credit note for the order, goodwill for the rest', () => {
+  const d = decide(group(1749), [order('1', 1549, { returned: true })], start);
+  assert.deepEqual([d.kind, d.extra], ['credit_note', 200]);
+});
