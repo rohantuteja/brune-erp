@@ -441,7 +441,9 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
   for (const h of f.handCredits ?? []) {
     const memo = `store credit given by hand, decided by ${h.by}`;
     if (h.kind === 'goodwill') voucher(h.date, 'goodwill', 'erp', undefined, memo, [[GOODWILL, h.amount, 0], [STORE_CREDIT, 0, h.amount]]);
-    else if (!entries.some(e => e.account === SALES_RETURN)) {      // a return Unicommerce has since received is not reversed twice
+    else if (entries.some(e => e.account === SALES_RETURN)) {       // Unicommerce has since received the return: only the credit is left
+      voucher(h.date, 'store_credit', 'erp', undefined, memo, [[ctrl, h.amount, 0], [STORE_CREDIT, 0, h.amount]]);
+    } else {
       const p = split(h.amount, f.rate);
       voucher(h.date, 'credit_note', 'erp', undefined, memo, [[SALES_RETURN, p.taxable, 0, 'goods', h.qty], ...gst(p.tax, 'debit', 'output'), [STORE_CREDIT, 0, h.amount]]);
     }

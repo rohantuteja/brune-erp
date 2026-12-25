@@ -80,7 +80,8 @@ Deno.serve(async req => {
       const d = decide(g, await customerOrders(ctx, admin, g.customerId), since);
       const item = { customer_id: g.customerId, amount: g.net, credit_date: g.date, order_name: d.order ?? null, qty: d.qty ?? 1, reason: d.reason };
       if (d.kind === 'review') review.push({ ...item, orders: g.orders });
-      else decided.push({ ...item, kind: d.kind, decided_by: 'the daily store credit job' });
+      else decided.push({ ...item, amount: Math.round((g.net - (d.extra ?? 0)) * 100) / 100, kind: d.kind, decided_by: 'the daily store credit job' });
+      if (d.extra) decided.push({ ...item, amount: d.extra, kind: 'goodwill', reason: 'given on top of the refund', decided_by: 'the daily store credit job' });
     }
     if (body.dry) return json({ dry: true, until, decided, review });
 
