@@ -133,6 +133,10 @@ is recognised, not duplicated). **Only the keys an import needs are written; the
 Built-in checks shown after generating: every voucher sums to zero in the file; every ledger's debit and credit total in the file equals the
 order ledger's own; no voucher was left out (an order with no state, or a set of entries that does not balance, is left out and named).
 
+**Field order in stock lines (26 Dec 2026).** Tally reads an item line's fields in order: `isdeemedpositive` / `islastdeemedpositive` must come
+**before** `rate`, `amount` and the quantities, and a sale must say `false`. Left out, or written after them, Tally stores the sale as minus one piece
+and it ADDS to stock (November showed 3,551 dresses instead of 2,061; the money was unaffected). Re-importing the corrected vouchers alters them in place.
+
 ## The ledgers file (`tallyLedgers.js`, migration 046)
 Tally imports ledgers from a file of the same kind as the vouchers, and reads an import file's messages in order, so the ledgers the file needs that are
 not in Tally yet are created by **the same file: they come first, then the vouchers** (the owner's idea, 18 Nov 2026; `withLedgers`). A separate ledgers

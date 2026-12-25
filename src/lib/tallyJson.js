@@ -123,10 +123,10 @@ export function tallyVoucher(v, orders) {
   const inventory = itemised.map(l => {
     const net = r2(l.debit - l.credit), debit = net > 0, amount = money(-net), qty = ` ${Math.round(Number(l.qty))} ${TALLY.unit}`;
     return { stockitemname: TALLY.item, gstovrdntaxability: 'Taxable', gstsourcetype: 'Ledger', gstledgersource: l.account, hsnsourcetype: 'Ledger', hsnledgersource: l.account, gstovrdntypeofsupply: 'Goods',
-      gstrateinferapplicability: 'As per Masters/Company', gsthsnname: TALLY.hsn, gsthsninferapplicability: 'As per Masters/Company', ...(debit ? { isdeemedpositive: true, islastdeemedpositive: true } : {}),
+      gstrateinferapplicability: 'As per Masters/Company', gsthsnname: TALLY.hsn, gsthsninferapplicability: 'As per Masters/Company', isdeemedpositive: debit, islastdeemedpositive: debit,   // said both ways, and BEFORE rate and quantity: left out or placed after them, Tally takes a sale as stock coming IN
       rate: `${(Math.abs(net) / Number(l.qty)).toFixed(2)}/${TALLY.unit}`, amount, actualqty: qty, billedqty: qty,
       batchallocations: [{ godownname: BOOKS.godown, batchname: BOOKS.batch, amount, actualqty: qty, billedqty: qty }],
-      accountingallocations: [{ ledgername: l.account, ...(debit ? { isdeemedpositive: true } : {}), amount }] };
+      accountingallocations: [{ ledgername: l.account, isdeemedpositive: debit, amount }] };
   });
   const typeName = TALLY.types[v.type];
   const id = `${v.type}|${v.id}`;
@@ -184,9 +184,9 @@ export function tallyBookVoucher(v) {
       return row;
     });
     const stock = { stockitemname: i.item, gstovrdntaxability: 'Taxable', gstsourcetype: 'Ledger', gstledgersource: WHOLESALE.sales, hsnsourcetype: 'Ledger', hsnledgersource: WHOLESALE.sales, gstovrdntypeofsupply: 'Goods',
-      gstrateinferapplicability: 'As per Masters/Company', gsthsnname: i.hsn, gsthsninferapplicability: 'As per Masters/Company', rate: `${i.rate.toFixed(2)}/${TALLY.unit}`, amount: taxable, actualqty: qty, billedqty: qty,
+      gstrateinferapplicability: 'As per Masters/Company', gsthsnname: i.hsn, gsthsninferapplicability: 'As per Masters/Company', isdeemedpositive: false, islastdeemedpositive: false, rate: `${i.rate.toFixed(2)}/${TALLY.unit}`, amount: taxable, actualqty: qty, billedqty: qty,
       batchallocations: [{ godownname: BOOKS.godown, batchname: BOOKS.batch, amount: taxable, actualqty: qty, billedqty: qty }],
-      accountingallocations: [{ ledgername: WHOLESALE.sales, amount: taxable }], ratedetails: gstRates(i.gstRate, !i.igst) };
+      accountingallocations: [{ ledgername: WHOLESALE.sales, isdeemedpositive: false, amount: taxable }], ratedetails: gstRates(i.gstRate, !i.igst) };
     return { ...head('Invoice Voucher View'), reference: v.number, partyledgername: i.party, partyname: i.party, basicbuyername: i.party, ...(i.gstin ? { partygstin: i.gstin } : {}), statename: i.state, placeofsupply: i.state,
       countryofresidence: 'India', gstregistrationtype: i.gstin ? 'Regular' : 'Unregistered/Consumer', vchentrymode: 'Item Invoice', isinvoice: true, ledgerentries: rows, allinventoryentries: [stock] };
   }

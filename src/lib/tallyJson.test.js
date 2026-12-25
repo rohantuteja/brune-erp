@@ -175,6 +175,10 @@ test('a sale with pieces is an item invoice: BRUNE LADIES DRESSES with quantity 
   assert.equal(s.vchentrymode, 'Item Invoice');
   const it = s.allinventoryentries[0];
   assert.deepEqual([it.stockitemname, it.rate, it.amount, it.actualqty, it.gsthsnname, it.batchallocations[0].godownname, it.accountingallocations[0].ledgername], ['BRUNE LADIES DRESSES', '1404.76/Pcs', '2809.52', ' 2 Pcs', '6204', 'Main Location', 'GST SALES']);
+  assert.deepEqual([it.isdeemedpositive, it.islastdeemedpositive, it.accountingallocations[0].isdeemedpositive], [false, false, false]);   // goods go OUT: left unsaid, Tally adds them to stock
+  // Tally reads the fields in order: a flag after the quantity is ignored (26 Dec 2026, tried on a copy of the company)
+  const order = Object.keys(it);
+  assert.ok(order.indexOf('isdeemedpositive') < order.indexOf('rate') && order.indexOf('isdeemedpositive') < order.indexOf('actualqty'));
   assert.deepEqual(s.ledgerentries.filter(x => x.ledgername === 'GST SALES').map(x => x.amount), ['95.24']);      // the COD charge only: the goods are in the item
   assert.deepEqual(t.checks.find(c => c.id === 'balanced').ok, true);
 });
