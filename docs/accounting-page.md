@@ -110,7 +110,7 @@ Built after the owner's go ("build the purchase vouchers and the payments"; numb
   and electricity booked the electricity twice. The month's electricity is an own journal (Dr `Electricity Expenses` / Cr `Rent Payable`) entered from the bill; the checklist asks for it
   without blocking the file. A charge on the founder's card that a person filed under an expense heading, with no supplier to be found, is booked to that heading in the card journal. Rent Payable ends October at ₹18,000 Cr as in his books. October: GST output ₹32,210 (the same ₹32,210.01 as the GST
   view), GST input ₹1,17,196 (the ₹517.50 parked on the not-in-2A ledger is not claimed). Still the accountant's own (periodic, not monthly): depreciation, the audit fee, wholesale.
-- Not in the file yet: the stock journals and the month-end stock correction (they wait for the accountant's Stock Summary at 30 Sep), and the opening bills of the orders sold before October.
+- Not in the file yet: the opening bills of the orders sold before October. (Stock journals: see "Stock" below.)
 
 ## The Tally file (`tallyVouchers.js`, `tallyJson.js`)
 First version, as the owner asked: a file, not a sync. The order ledger's entries are grouped into vouchers exactly as the ledger holds
@@ -209,3 +209,26 @@ The layout stays one voucher per order (the accountant's per-state monthly invoi
   fee invoices are **Commision on COD** (his spelling), from the vendor's usual ledger.
 - TDS and TCS post to the ERP's own yearly ledgers and are written to his Tally as `Tax Deducted At Source 2026-27` and `TCS Deducted by Myntra-Ecom`.
 
+
+## Stock (`tallyStock.js`, `stockData.js`, 25 Dec 2026)
+
+Tally's closing quantity of each item must equal the ERP's month-end count, and its rupees the ERP's value.
+
+| Tally item | ERP count at the month end |
+|---|---|
+| KNITTED FABRIC (kg), Shirting Fabric (m) | inventory snapshot: rolls, thans |
+| Fabric Cutting, In Productioin (pcs) | WIP snapshot |
+| BRUNE LADIES DRESSES (pcs) | Shopify stock snapshot (listed) plus the pieces made and not listed (nothing before October: Tally holds the listed 1,880 at 30 Sep) |
+
+The month's file gets two Stock Journals dated the last day: **production** (fabric used in cutting, pieces cut, issued, completed) and **stock difference**
+(count minus start, bills, sales, returns and production: stock changed outside those records, e.g. pieces added by hand in Unicommerce, a billed roll not yet
+entered in the ERP). The Accounting page lists each item with its movements and the **Standard Cost rate** (ERP value / quantity) to set on the item in Tally,
+applicable from the month end: that is what makes the rupees match (tested on a copy, dresses only). The start of a month is the ERP's count of the month before,
+so it holds only if that month's stock is in Tally.
+
+- Cloth bought from Aggarwal Traders (wholesale) goes to `Cotton Fabric for Ladies Dress`, not Shirting Fabric; the ERP never journals that item.
+- **Tested 25 Dec 2026 on a throwaway copy:** both November stock journals import (no errors, quantity changes exact). With Standard Cost the five values match the ERP
+  (within a few rupees of rate rounding). **The first time**, give each item its current rate from 1 April and each earlier month end its own rate, or Tally restates
+  those dates (31 October knitted fabric jumped by ₹39,606 at the last purchase rate). The two sides of a Stock Journal need not balance.
+- **October is the accountant's month** (never imported from the ERP). At 31 October the accountant's books already hold the ERP's quantities for both fabrics, cutting
+  and production; only dresses differ: 1,993 (listed) against 2,216, the 223 made and not listed. For that first month the ERP makes only that one entry (dated the last day), and "Stock entries only" on the Accounting page downloads it on its own.

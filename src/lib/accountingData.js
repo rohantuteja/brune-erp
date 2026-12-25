@@ -9,6 +9,7 @@ import { salaryWindow } from './tallyMonthEnd.js';
 import { manualVouchers, wholesaleRefs } from './manualEntries.js';
 import { tcsBooked, tcsVoucher } from './tcsFiled.js';
 import { unprovenEasebuzz, unbookedSettlements } from './gokwikProof.js';
+import { fetchStock } from './stockData.js';
 
 const missingTable = (error) => !!error && (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache|Could not find the table/i.test(error.message || ''));
 const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
@@ -128,6 +129,8 @@ export async function fetchAccounting(supabase, month, today) {
   // Payments the report has settled in the month that the stored ledger has not booked yet (it was calculated before the report was loaded).
   const waitingPayout = await pages((a, b) => supabase.from('ledger_orders').select('order_name').eq('exception_type', 'awaiting_payout').order('order_name').range(a, b));
   const gokwikUnbooked = unbookedSettlements({ payments: settled.filter(p => p.settlement_date >= from && p.settlement_date < next), entries, waiting: waitingPayout.map(o => o.order_name) });
+  // The ERP's month-end stock and production records, for the stock journals.
+  const stock = await fetchStock(supabase, { month, from, next, start });
   const checklistInput = {
     month, today, tcs, accounts: accountRows, gokwikSettledTo, gokwikPayouts, gokwikUnproven, gokwikUnprovenLines, gokwikUnbooked, velocityTo, myntraSettledTo, billsReview, bills, toUpload, noCopy, twoBLoaded: !!twoB, bankUnresolved,
     orders: { total: orderRows.length, waitingInvoice: orderRows.filter(o => o.status === 'waiting_invoice').length, open }, attentionAll,
@@ -137,7 +140,7 @@ export async function fetchAccounting(supabase, month, today) {
     books: { unlinked: books.unlinked, problems: books.problems, notes: books.notes, advances: books.advances, unpaid: books.unpaid, tdsPending: books.tdsPending, purchases: books.summary.purchases.count, payments: books.summary.payments.count,
       provisionsMissing: books.provisionsMissing, provisionNotes: books.provisionNotes, provisions: books.vouchers.filter(v => /provision/.test(v.source)).length, parked: books.parked, card: books.summary.card },
   };
-  return { checklistInput, entries, orders, tally, books, vendors, monthEndInput, bounds: { from, next }, manual, handled: handled.filter(h => h.month === month),
+  return { checklistInput, stock, entries, orders, tally, books, vendors, monthEndInput, bounds: { from, next }, manual, handled: handled.filter(h => h.month === month),
     ledgerNames: [...new Set([...tally.map(t => t.name), ...buckets.filter(b => b.kind !== 'ignore' && b.name !== BOOKS.purchaseGroup).map(b => b.name)])].sort((a, b) => a.localeCompare(b)),
     buyers: [...new Set([...tally.filter(t => t.under === 'Sundry Debtors').map(t => t.name), ...buyers])].sort((a, b) => a.localeCompare(b)),
     lastInvoices: own.filter(r => r.kind === 'wholesale_sale').map(r => r.invoice) };

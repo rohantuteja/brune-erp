@@ -10,6 +10,7 @@ import { buildLedgersFile, ledgersFileName, withLedgers } from '../lib/tallyLedg
 import { buildChecklist } from '../lib/accountingChecklist';
 import { groupOrderVouchers, applyRecoveries, voucherPlan, accountTotals, TYPE_LABEL } from '../lib/tallyVouchers';
 import { monthEndJournals } from '../lib/tallyMonthEnd';
+import { buildStock } from '../lib/tallyStock';
 import { buildTallyFile, tallyFileName } from '../lib/tallyJson';
 import { readGstr2aTcs, summariseTcs } from '../lib/gstr2a';
 import { useUrlParams } from '../components/AnalyticsKit';
@@ -135,6 +136,41 @@ function SupplierLinkRow({ line, vendors, onLink }) {
   );
 }
 
+const qty = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+
+// What the stock journals do to each item, and the Standard Cost rate that makes Tally's rupees the ERP's.
+function StockTable({ stock, month }) {
+  const day = stock.journals[0]?.date ?? '';
+  return (
+    <div className="space-y-1">
+      <div className="text-xs font-medium text-stone-900">Stock at the end of {monthLabel(month)}</div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead><tr className="text-stone-500 border-b border-stone-200">
+            {['Item', 'Start', 'Bought, sold, returned', 'Made', 'Used', 'Difference', 'End', 'Std. Cost rate', 'Value'].map((h, i) => <th key={h} className={`py-1.5 px-1.5 font-medium ${i ? 'text-right' : 'text-left'}`}>{h}</th>)}
+          </tr></thead>
+          <tbody>
+            {stock.rows.map(r => (
+              <tr key={r.key} className="border-b border-stone-100 tabular-nums">
+                <td className="py-1.5 px-1.5">{r.name} <span className="text-stone-400">({r.unit})</span></td>
+                <td className="py-1.5 px-1.5 text-right">{qty(r.opening)}</td>
+                <td className="py-1.5 px-1.5 text-right">{qty(r.inFile)}</td>
+                <td className="py-1.5 px-1.5 text-right">{qty(r.madeIn)}</td>
+                <td className="py-1.5 px-1.5 text-right">{qty(r.usedOut)}</td>
+                <td className={`py-1.5 px-1.5 text-right ${r.difference ? 'text-amber-700 font-medium' : ''}`}>{qty(r.difference)}</td>
+                <td className="py-1.5 px-1.5 text-right font-medium">{qty(r.closing)}</td>
+                <td className="py-1.5 px-1.5 text-right">{r.rate.toFixed(2)}</td>
+                <td className="py-1.5 px-1.5 text-right">{inr(r.tallyValue)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="text-[11px] text-stone-500">In Tally, set each item's Standard Cost to the rate above, applicable from {day.split('-').reverse().join('-')}. The first time, also give each item its earlier rates (from 1 April and each past month end), or Tally revalues those dates. "Difference" is stock changed outside production, bills and sales; it goes in its own stock journal.</div>
+    </div>
+  );
+}
+
 function SupplierLinks({ lines, vendors, onLink }) {
   return (
     <section className="bg-white rounded-lg border border-amber-300">
@@ -145,7 +181,7 @@ function SupplierLinks({ lines, vendors, onLink }) {
   );
 }
 
-export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink, own, onTcs }) {
+export function AccountingView({ month, months, onMonth, checklist, plan, loading, error, onReload, onGo, onGenerate, built, ledgers, onLedgersFile, onMark, books, vendors, onLink, own, onTcs, stock }) {
   const c = checklist;
   const total = c ? c.steps.filter(s => s.status !== 'info').length : 0;
   const done = c ? c.steps.filter(s => s.status === 'done').length : 0;
@@ -197,15 +233,15 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
           <section className="bg-white rounded-lg border border-stone-200">
             <div className="px-3 sm:px-4 py-2 border-b border-stone-100 text-sm font-medium text-stone-900">Tally file for {monthLabel(month)}</div>
             <div className="px-3 sm:px-4 py-3 space-y-3">
-              <div className="text-xs text-stone-600 leading-relaxed">A JSON file of vouchers for TallyPrime to import: sales and credit notes by invoice (with the pieces on BRUNE LADIES DRESSES), bank receipts by UTR and the clearing of each customer's bill order by order (all from the order ledger), the supplier bills as purchase vouchers, the bank payments as payment vouchers settled against those bills, the founder's card as one journal per statement, the Easebuzz correction, the month-end provisions, and the month-end journals the accountant used to book by hand (GST into the credit ledger, directors' and staff salary, rent). Nothing is sent to Tally: the accountant imports the file.</div>
+              <div className="text-xs text-stone-600 leading-relaxed">A JSON file of vouchers for TallyPrime to import: sales and credit notes by invoice (with the pieces on BRUNE LADIES DRESSES), bank receipts by UTR and the clearing of each customer's bill order by order (all from the order ledger), the supplier bills as purchase vouchers, the bank payments as payment vouchers settled against those bills, the founder's card as one journal per statement, the Easebuzz correction, the month-end provisions, the month-end journals the accountant used to book by hand (GST into the credit ledger, directors' and staff salary, rent), and the stock journals for production and any stock difference. Nothing is sent to Tally: the accountant imports the file.</div>
               {plan && (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead><tr className="text-stone-500 border-b border-stone-200"><th className="py-1.5 pr-2 text-left font-medium">Voucher type</th><th className="py-1.5 px-2 text-right font-medium">Vouchers</th><th className="py-1.5 px-2 text-right font-medium">Amount</th><th className="py-1.5 pl-2 text-left font-medium">From</th></tr></thead>
                     <tbody>
-                      {['sales', 'wholesale', 'credit_note', 'purchase', 'payment', 'receipt', 'journal'].filter(t => plan[t]).map(t => (
+                      {['sales', 'wholesale', 'credit_note', 'purchase', 'payment', 'receipt', 'journal', 'stock_journal'].filter(t => plan[t]).map(t => (
                         <tr key={t} className="border-b border-stone-100">
-                          <td className="py-1.5 pr-2">{TYPE_LABEL[t]}</td><td className="py-1.5 px-2 text-right tabular-nums">{plan[t].count}</td><td className="py-1.5 px-2 text-right tabular-nums">{inr(plan[t].amount)}</td>
+                          <td className="py-1.5 pr-2">{TYPE_LABEL[t]}</td><td className="py-1.5 px-2 text-right tabular-nums">{plan[t].count}</td><td className="py-1.5 px-2 text-right tabular-nums">{t === 'stock_journal' ? '' : inr(plan[t].amount)}</td>
                           <td className="py-1.5 pl-2 text-stone-500">{Object.entries(plan[t].sources).map(([k, n]) => `${k.replace(/_/g, ' ')} ${n}`).join(' · ')}{plan[t].unbalanced ? <span className="text-red-700"> · {plan[t].unbalanced} unbalanced</span> : null}</td>
                         </tr>
                       ))}
@@ -213,6 +249,7 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
                   </table>
                 </div>
               )}
+              {stock && stock.rows.length > 0 && <StockTable stock={stock} month={month} />}
               {ledgers && (ledgers.create.length > 0 || ledgers.rename.length > 0) && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 space-y-2">
                   <div className="text-xs font-medium text-amber-900">Ledgers Tally does not have yet</div>
@@ -232,12 +269,13 @@ export function AccountingView({ month, months, onMonth, checklist, plan, loadin
                 </div>
               )}
               {books && (books.summary.skipped.ignored || books.summary.skipped['order ledger receipt']) ? <div className="text-[11px] text-stone-500">Left out on purpose: {books.summary.skipped.ignored || 0} bank lines that make no entry (wholesale, returned payments, your own card payments) and {books.summary['skipped']?.['order ledger receipt'] || 0} payouts the order ledger already has a receipt for.</div> : null}
-              <div className="text-[11px] text-stone-500">Not in the file yet: the stock journals and the month-end stock correction (they wait for the accountant's Stock Summary at 30 Sep), and the opening bills of the orders sold before October.</div>
+              <div className="text-[11px] text-stone-500">Not in the file yet: the opening bills of the orders sold before October.</div>
               <div className="flex flex-wrap items-center gap-3">
                 <button type="button" className={btnDark} disabled={!c.ready} onClick={() => onGenerate(false)} title={c.ready ? '' : 'Finish the steps that block the file first'}>
                   {c.ready ? <Download className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}Generate Tally file
                 </button>
                 <button type="button" className={btn} onClick={() => onGenerate(true)} title="A few vouchers of each type, to try the import on a copy company first"><Download className="w-3.5 h-3.5" />Download a small test file</button>
+                {stock && stock.journals.length > 0 && <button type="button" className={btn} onClick={() => onGenerate('stock')} title="Only the stock journals: for a month whose other vouchers are already in Tally"><Download className="w-3.5 h-3.5" />Stock entries only</button>}
                 <span className="text-xs text-stone-500">{c.ready ? 'Nothing blocks the file.' : `Finish the ${c.blockers.length} step${c.blockers.length === 1 ? '' : 's'} marked "blocks the file" above first.`}</span>
               </div>
               <div className="text-[11px] text-stone-500">Import the test file into a copy company first: it shows how your Tally takes the vouchers before a whole month goes in.</div>
@@ -283,8 +321,10 @@ export default function AccountingPage({ showToast }) {
   const books = fresh?.books ?? null;
   // The month-end journals are worked out from the month's own vouchers (the GST ledgers they clear), then written with the others.
   const monthEnd = useMemo(() => fresh ? monthEndJournals({ ...fresh.bounds, totals: accountTotals([...vouchers, ...(books?.vouchers ?? [])]), ...fresh.monthEndInput }) : null, [fresh, vouchers, books]);
-  const bookVouchers = useMemo(() => [...(books?.vouchers ?? []), ...(monthEnd?.journals ?? [])], [books, monthEnd]);
-  const checklist = useMemo(() => fresh ? buildChecklist({ ...fresh.checklistInput, monthEnd: { missing: monthEnd.missing, journals: monthEnd.journals.length, notes: monthEnd.notes } }) : null, [fresh, monthEnd]);
+  // The stock journals close the gap between what the file already moves and the ERP's month-end count.
+  const stock = useMemo(() => fresh ? buildStock({ month: fresh.checklistInput.month, ...fresh.bounds, ...fresh.stock, vouchers, books: books?.vouchers ?? [] }) : null, [fresh, vouchers, books]);
+  const bookVouchers = useMemo(() => [...(books?.vouchers ?? []), ...(monthEnd?.journals ?? []), ...(stock?.journals ?? [])], [books, monthEnd, stock]);
+  const checklist = useMemo(() => fresh ? buildChecklist({ ...fresh.checklistInput, monthEnd: { missing: monthEnd.missing, journals: monthEnd.journals.length, notes: monthEnd.notes }, stock: { missing: stock.missing, journals: stock.journals.length } }) : null, [fresh, monthEnd, stock]);
   const plan = useMemo(() => fresh ? voucherPlan([...vouchers, ...bookVouchers.filter(v => !v.inTally)]) : null, [fresh, vouchers, bookVouchers]);
   const ledgers = useMemo(() => fresh ? buildLedgersFile(fresh.tally, fresh.vendors) : null, [fresh]);
   const downloadJson = (obj, name) => {
@@ -330,6 +370,12 @@ export default function AccountingPage({ showToast }) {
   const onGenerate = (test) => {
     try {
       const orders = new Map((fresh?.orders || []).map(o => [o.order_name, { state: o.state, saleDoc: o.saleDoc, channel: o.channel }]));
+      if (test === 'stock') {
+        const s = buildTallyFile({ vouchers: [], orders, books: stock.journals });
+        downloadJson(s.file, tallyFileName(month, false).replace('.json', '-stock-only.json'));
+        setBuilt({ test: false, counts: s.counts, checks: s.checks });
+        return;
+      }
       const r = buildTallyFile({ vouchers, orders, books: bookVouchers, limit: test ? 3 : null });
       const withL = withLedgers(r.file, fresh?.tally || [], fresh?.vendors || []);
       downloadJson(withL, tallyFileName(month, test));
@@ -338,6 +384,6 @@ export default function AccountingPage({ showToast }) {
   };
 
   if (!month) return <div className="text-sm text-stone-500 px-1 py-6">Loading…</div>;
-  return <AccountingView own={own} onTcs={onTcs} month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
+  return <AccountingView own={own} onTcs={onTcs} stock={stock} month={month} months={months} onMonth={(m) => setP({ acmonth: m })} checklist={checklist} plan={plan} loading={loading} error={error} onReload={load} onGenerate={onGenerate} built={built} ledgers={ledgers} onMark={onMark} books={books} vendors={fresh?.vendors} onLink={onLink} onLedgersFile={() => downloadJson(ledgers.file, ledgersFileName())}
     onGo={(tab) => navigate(`/analytics/${SLUG[tab] ?? tab}`)} />;
 }

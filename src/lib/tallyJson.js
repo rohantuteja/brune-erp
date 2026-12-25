@@ -163,6 +163,18 @@ export function tallyBookVoucher(v) {
   const company = { gstregistration: { value: TALLY.registration, taxtype: 'GST', taxregistration: TALLY.gstin }, cmpgstin: TALLY.gstin, cmpgststate: TALLY.state };
   const head = (view) => ({ metadata: { type: 'Voucher', remoteid: g, vchtype: typeName, action: 'Create', objview: view }, date: ymd(v.date), effectivedate: ymd(v.date), guid: g, vouchertypename: typeName, vouchernumber: v.number, narration: v.memo, ...company, persistedview: view });
 
+  // A stock journal (tallyStock.js), in the shape of the accountant's own: goods produced are "in" (deemed positive, negative amount), goods consumed "out".
+  if (v.type === 'stock_journal') {
+    const entry = (i, incoming) => {
+      const amount = money((incoming ? -1 : 1) * i.qty * i.rate), q = qtyText(i.qty, i.unit);
+      return { stockitemname: i.name, ...(incoming ? { isdeemedpositive: true, islastdeemedpositive: true } : {}), rate: `${i.rate.toFixed(2)}/${i.unit}`, amount, actualqty: q, billedqty: q,
+        batchallocations: [{ godownname: BOOKS.godown, batchname: BOOKS.batch, amount, actualqty: q, billedqty: q }] };
+    };
+    const view = 'Consumption Voucher View';
+    return { ...head(view), vchentrymode: 'Use for Stock Journal', destinationgodown: BOOKS.godown,
+      inventoryentriesin: v.produced.map(i => entry(i, true)), inventoryentriesout: v.consumed.map(i => entry(i, false)) };
+  }
+
   // A wholesale sale invoice (his own entry): an item invoice of the type and shape of the accountant's "SALES UP".
   if (v.type === 'wholesale') {
     const i = v.invoice, qty = ` ${Math.round(i.qty * 1000) / 1000} ${TALLY.unit}`, taxable = money(i.taxable);
@@ -244,7 +256,7 @@ export function buildTallyFile({ vouchers, orders, books = [], limit = null }) {
     messages.push(t); counts[v.type] = (counts[v.type] ?? 0) + 1;
   }
   // A bill or a sale is opened before it is settled: on one day the vouchers that open a bill go first, so every Agst Ref finds its bill.
-  const RANK = { Sales: 0, [TALLY.types.wholesale]: 0, [TALLY.types.purchase]: 0, [TALLY.types.expense]: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
+  const RANK = { Sales: 0, [TALLY.types.wholesale]: 0, [TALLY.types.purchase]: 0, [TALLY.types.expense]: 0, 'Credit Note': 1, Journal: 2, Receipt: 3, Payment: 3, 'Stock Journal': 4 };   // a journal of the order ledger clears a bill, one of the bills / bank may open none
   messages.sort((a, b) => a.date.localeCompare(b.date) || (RANK[a.vouchertypename] ?? 2) - (RANK[b.vouchertypename] ?? 2));
   // The built-in checks: every voucher in the file balances in Tally's own signs, and the ledger totals of what was written equal the ERP ledger's.
   const unbalanced = messages.filter(m => Math.abs(entriesSum(m)) > 0.005);

@@ -241,6 +241,9 @@ Unicommerce pushes stock to Shopify and Myntra, so the ERP never writes Shopify 
 - `stock-audit` (admin) replays every SKU from a known starting stock (the 30 Sep reset: Shopify available at 2026-09-29 21:53 UTC) through Shopify and Myntra orders, batches, RTOs and returns, and only trusts a SKU whose replay ends on Unicommerce's actual available / reserved / waiting counts. 8 Oct 2026: 267 of 274 SKUs matched; the only sold-at-zero drift was Kira Blue L (6) and S (1).
 - Go-live state (2026-09-30): `order_webhook_mode = "live"`, `rto_shopify_actions = true`, Shopify `orders/updated` + `orders/cancelled` and Return Prime `request/received` subscribed. `orders/edited` subscribed 8 Oct 2026.
 
+### Stock in the Tally file (Accounting page, 25 Dec 2026) — `docs/accounting-page.md` "Stock"
+Each month's file carries two Stock Journals (production; stock difference) so Tally's five stock items end on the ERP's month-end snapshot quantities, and the page lists the Standard Cost rate per item that makes the rupees match. October (the accountant's month) gets one entry only, the pieces made and not listed: download it with "Stock entries only".
+
 ### Made, not listed yet (Analytics → Shopify Stock Value, migration 070)
 The Shopify stock figure counts live products only, so finished pieces of a product not yet on sale were in no total. `unlisted_finished_stock(date)` returns them per style: completed batch sizes with no applied row in `shopify_batch_inventory_sync` by that date (plus, for today only, a product that went live since the daily Shopify refresh). The tab shows Shopify stock, Made not listed yet and Total finished stock; month-end snapshots keep `total_value` as the listed figure and add `unlisted_value` / `unlisted_breakdown` (null on earlier months: not recorded, never backfilled).
 
