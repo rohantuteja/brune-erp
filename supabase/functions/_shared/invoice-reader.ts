@@ -376,6 +376,44 @@ function readOne(items: Array<{ x: number; y: number; w: number; s: string }>, o
   };
 }
 
+// ── Shopify's bill ───────────────────────────────────────────────────────────────────────────
+// Shopify Commerce Singapore bills from abroad: "Bill #606552533", no Indian GSTIN (its 9921SGP29003OS0 is a foreign supplier's
+// number, not the usual shape), no GST line, dated by its billing cycle. The category amounts must add up to the total.
+const SHOPIFY = /Shopify\s+Commerce\s+Singapore/i;
+
+function readShopify(rows: Row[], opts: ReadOptions): ReadInvoice {
+  const text = rows.map(r => r.cells.map(c => c.s).join(' ')).join('\n');
+  const invoice_no = /Bill\s*#\s*(\d{6,})/i.exec(text)?.[1] ?? null;
+  // "Billing cycle" heads a column: its date is the one printed below it, not the "Paid on" date beside it
+  let cycle: string | null = null;
+  rows.forEach((r, i) => {
+    const label = r.cells.find(c => /^Billing\s+cycle$/i.test(c.s));
+    if (label && !cycle) cycle = rows.slice(i + 1, i + 3).flatMap(n => n.cells).find(c => Math.abs(c.x - label.x) < 20 && parseInvoiceDate(c.s))?.s ?? null;
+  });
+  const invoice_date = cycle ? parseInvoiceDate(cycle) : null;
+  const amount = (label: string) => { const m = new RegExp(`(?:^|\\n)${label}[^\\n]*?₹\\s*([\\d,]+\\.\\d{2})`).exec(text); return m ? num(m[1]) : null; };
+  const total = amount('Total(?!\\s+due)');
+  const parts = ['Apps', 'Transaction fees', 'Messaging', 'Subscription', 'Shipping', 'Credit'].map(amount).filter((n): n is number => n !== null);
+  const sum = r2(parts.reduce((t, n) => t + n, 0));
+  const us = text.includes(opts.companyGstin);
+  const future = !!invoice_date && !!opts.today && invoice_date > opts.today;
+  const checks: Check[] = [
+    { id: 'billed_to_us', ok: us, detail: us ? 'billed to our GSTIN' : 'our GSTIN is not on the bill: it may be addressed to someone else' },
+    { id: 'invoice_number', ok: !!invoice_no, detail: invoice_no ? `bill ${invoice_no}` : 'no bill number found' },
+    { id: 'invoice_date', ok: !!invoice_date && !future, detail: invoice_date ? `dated ${invoice_date}` : 'no billing cycle date found' },
+    { id: 'amounts', ok: total !== null && Math.abs(sum - total) <= 0.01 && !/\b[IC]GST\b\s*[(:₹\d]/.test(text),
+      detail: total === null ? 'no total found' : Math.abs(sum - total) <= 0.01 ? `the sections add up to ${money(total)}, with no GST charged` : `the sections add up to ${money(sum)} but the total is ${money(total)}` },
+  ];
+  return {
+    status: checks.every(c => c.ok) ? 'ok' : 'review', kind: 'service',
+    supplier: { name: 'Shopify Commerce Singapore', name_source: 'header', gstin: null, pan: null, state_code: null, state: null },
+    buyer_gstin: us ? opts.companyGstin : null,
+    invoice_no, invoice_date, place_of_supply: null, irn: null, period: null, period_from: null, period_to: null,
+    taxable: total, tax_type: null, tax_rate: total === null ? null : 0, tax: total === null ? null : 0, round_off: total === null ? null : 0, total,
+    lines: [], checks, copies: 1,
+  };
+}
+
 // ── A whole file ─────────────────────────────────────────────────────────────────────────────
 /** The page's own supplier GSTIN and invoice number: what tells one invoice from the next, and a copy from a continuation. */
 function headerOf(rows: Row[], opts: ReadOptions): { gstin: string | null; no: string | null } {
@@ -399,6 +437,11 @@ function isLaterPage(rows: Row[]): boolean {
 export function readInvoicePdf(items: TextItem[], opts: ReadOptions): ReadResult {
   const pages = items.length ? Math.max(...items.map(i => i.page)) : 0;
   if (!items.some(i => i.s.trim())) return { invoices: [], pages, problem: 'no_text' };
+
+  if (items.some(i => SHOPIFY.test(i.s))) {
+    const stacked = items.map(it => ({ x: it.x, y: it.y - (it.page - 1) * PAGE_GAP, w: it.w, s: it.s, page: 1 }));
+    return { invoices: [readShopify(rowsOf(stacked), opts)], pages, problem: null };
+  }
 
   // Group the pages into invoices: a page that names the same supplier and number as the invoice before it is a copy of
   // it (read once, counted); a page with no supplier or no number is the next page of the invoice before it.

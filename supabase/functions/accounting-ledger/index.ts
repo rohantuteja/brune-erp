@@ -502,12 +502,16 @@ async function sharedInputs(ctx: Ctx) {
   const { data: adj } = await ctx.admin.from('ledger_adjustments').select('order_name, kind, amount, reason, approved_by');
   const adjustments = new Map<string, any[]>();
   for (const a of adj ?? []) adjustments.set(String(a.order_name), [...(adjustments.get(String(a.order_name)) ?? []), a]);
+  // Store credit added by hand that a person booked as goodwill or a credit note (migration 071).
+  const { data: hand } = await ctx.admin.from('store_credit_decisions').select('order_name, kind, amount, credit_date, qty, decided_by').neq('kind', 'ignored').order('id');
+  const handCredits = new Map<string, any[]>();
+  for (const h of hand ?? []) handCredits.set(String(h.order_name), [...(handCredits.get(String(h.order_name)) ?? []), h]);
   // The transaction dates GoKwik's uploaded reports cover (an order paid inside that range but missing from it is a problem).
   const edge = async (asc: boolean) => (await ctx.admin.from('gokwik_payments').select('txn_date').order('txn_date', { ascending: asc }).limit(1)).data?.[0]?.txn_date as string | undefined;
   const [from, to] = [await edge(true), await edge(false)];
   const gatewayCoverage = from && to ? { from, to } : undefined;
   const myntra = await myntraSettlements(ctx, cutoff);
-  return { cutoff, sellerState, ucFrom, invoiceAlertDays, today, rp, reversalIds, adjustments, gatewayCoverage, myntra };
+  return { cutoff, sellerState, ucFrom, invoiceAlertDays, today, rp, reversalIds, adjustments, handCredits, gatewayCoverage, myntra };
 }
 
 // Myntra's payouts for the orders: the lines of the settlement reports (myntra_settlement_lines), by invoice number, for every payout a
@@ -533,7 +537,7 @@ async function myntraSettlements(ctx: Ctx, cutoff: string) {
 }
 
 async function process(ctx: Ctx, orders: any[], shared?: Shared) {
-  const { cutoff, sellerState, ucFrom, invoiceAlertDays, today, rp, reversalIds, adjustments, gatewayCoverage } = shared ?? await sharedInputs(ctx);
+  const { cutoff, sellerState, ucFrom, invoiceAlertDays, today, rp, reversalIds, adjustments, handCredits, gatewayCoverage } = shared ?? await sharedInputs(ctx);
   const ids = orders.map(o => Number(o.legacyResourceId));
   // GoKwik's settlement report rows (amount, fee, GST, what reached the bank), by Shopify order number.
   const { data: gk } = await ctx.admin.from('gokwik_payments').select('order_name, payment_id, settlement_date, utr, amount, fee, tax, credit')
@@ -581,6 +585,7 @@ async function process(ctx: Ctx, orders: any[], shared?: Shared) {
       sellerState, ucFrom, today, shopify: o, uc: ucBy.get(id) ?? null,
       rpRequests: rp.get(String(o.name).replace(/^#/, '')) ?? [], reversalIds,
       adjustments: adjustments.get(String(o.name).replace(/^#/, '')) ?? [],
+      handCredits: handCredits.get(String(o.name).replace(/^#/, '')) ?? [],
       codDeliveredOn: (row?.delivered_on as string | null) ?? null,
       velocityDeliveredOn: v?.delivery_date ?? null,
       remittance: remittance && remittance.date ? remittance : null,

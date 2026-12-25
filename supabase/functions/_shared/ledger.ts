@@ -128,6 +128,7 @@ export type Facts = {
   myntraSettlements?: MyntraSettlement[];
   storeCreditUsed?: Array<{ date: string; amount: number }>;         // store credit spent at checkout
   approved?: Array<{ kind: 'goodwill_credit'; amount: number; reason: string; by: string }>;   // decisions a person made (ledger_adjustments)
+  handCredits?: Array<{ kind: 'goodwill' | 'credit_note'; amount: number; date: string; qty?: number; by: string }>;   // store_credit_decisions
   returns?: Array<{
     kind: 'rto' | 'customer';
     date: string;                 // when the return invoice / credit note is dated
@@ -435,6 +436,17 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
     const rz = openOf(RAZORPAY);
     if (Math.abs(rz) > 0.01) exceptions.push({ type: 'awaiting_payout', amount: rz, reason: 'paid through Razorpay; its payout is not matched yet' });
   }
+  // Store credit added by hand in Shopify, as a person decided it (Ledger page, store credit check). It never passed
+  // through the order's payments, so it goes straight to the store credit account.
+  for (const h of f.handCredits ?? []) {
+    const memo = `store credit given by hand, decided by ${h.by}`;
+    if (h.kind === 'goodwill') voucher(h.date, 'goodwill', 'erp', undefined, memo, [[GOODWILL, h.amount, 0], [STORE_CREDIT, 0, h.amount]]);
+    else if (!entries.some(e => e.account === SALES_RETURN)) {      // a return Unicommerce has since received is not reversed twice
+      const p = split(h.amount, f.rate);
+      voucher(h.date, 'credit_note', 'erp', undefined, memo, [[SALES_RETURN, p.taxable, 0, 'goods', h.qty], ...gst(p.tax, 'debit', 'output'), [STORE_CREDIT, 0, h.amount]]);
+    }
+  }
+
   // Reality check against Shopify. Whatever the rules above did, money Shopify says it gave back to the customer must
   // be visible in the ledger (store credit issued, or a cash refund). Only that direction is checked: a goodwill credit
   // a person approved legitimately puts more into the ledger than Shopify refunded.
@@ -445,7 +457,7 @@ export function buildOrderLedger(f: Facts, opts: { cutoff: string; today?: strin
       reason: `cancelled before dispatch, so never a sale, but the customer had paid ${c.paid.toFixed(2)} (${c.via.join(', ')}) and ${c.refunded.toFixed(2)} was refunded: this money is not booked automatically, check the refund and the payout`,
     });
   } else if (f.refundedOut) {
-    const booked = r2((f.returns ?? []).reduce((s, r) => s + sumOf(r.storeCredit) + (r.cashRefund?.amount ?? 0), 0));
+    const booked = r2((f.returns ?? []).reduce((s, r) => s + sumOf(r.storeCredit) + (r.cashRefund?.amount ?? 0), 0) + sumOf(f.handCredits?.filter(h => h.kind === 'credit_note')));
     const gap = r2(f.refundedOut - booked);
     if (gap > 1.005) {
       exceptions.push({
