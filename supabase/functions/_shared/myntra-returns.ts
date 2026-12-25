@@ -30,9 +30,16 @@ export type ReturnKind = 'rto' | 'customer';
  * Nykaa leaves that at *_STATUS_NOT_DEFINED and writes the courier's position in providerStatus (seen on all 36 of its open returns,
  * 25 Dec 2026).
  */
-export type ReturnRules = { name: string; field: 'trackingStatus' | 'providerStatus'; back: Record<ReturnKind, string> };
+export type ReturnRules = {
+  name: string; field: 'trackingStatus' | 'providerStatus'; back: Record<ReturnKind, string>;
+  /**
+   * Also receive a customer return Unicommerce still shows as CREATED (no courier or parcel number recorded) once the courier position
+   * says delivered. Nykaa only, the owner's decision of 25 Dec 2026: the courier's "delivered" is taken as correct.
+   */
+  createdWhenBack?: boolean;
+};
 export const MYNTRA_RULES: ReturnRules = { name: 'Myntra', field: 'trackingStatus', back: { rto: 'RTO_DELIVERED_TO_SELLER', customer: 'CIR_DELIVERED_TO_SELLER' } };
-export const NYKAA_RULES: ReturnRules = { name: 'Nykaa', field: 'providerStatus', back: { rto: 'COURIER_RETURN-RTO-DELIVERED', customer: 'CUSTOMER_RETURN-DELIVERED' } };
+export const NYKAA_RULES: ReturnRules = { name: 'Nykaa', field: 'providerStatus', back: { rto: 'COURIER_RETURN-RTO-DELIVERED', customer: 'CUSTOMER_RETURN-DELIVERED' }, createdWhenBack: true };
 export type ReturnItem = { code: string; sku: string; status: string };
 export type OpenReturn = {
   code: string;
@@ -102,7 +109,8 @@ export function readReturns(so: any, rules: ReturnRules = MYNTRA_RULES): Reading
 
 function problem(ret: OpenReturn, itemByCode: Map<string, any>, claimed: Set<string>, rules: ReturnRules): string | null {
   if (!ret.code) return 'the return has no code';
-  if (!OPEN_RETURN_STATUSES.has(ret.ucStatus)) return `Unicommerce shows the return as ${ret.ucStatus || 'unknown'}, which is not one this job receives`;
+  const createdButBack = !!rules.createdWhenBack && ret.kind === 'customer' && ret.ucStatus === 'CREATED' && ret.tracking === rules.back.customer;
+  if (!OPEN_RETURN_STATUSES.has(ret.ucStatus) && !createdButBack) return `Unicommerce shows the return as ${ret.ucStatus || 'unknown'}, which is not one this job receives`;
   // RTO_* belongs to a Courier Returned return and CIR_* to a Customer Returned one: a mix-up means Myntra's data is odd.
   const wanted = rules.back[ret.kind];
   if (ret.tracking !== wanted) return `a ${ret.kind === 'rto' ? 'Courier Returned' : 'Customer Returned'} return with tracking ${ret.tracking}`;

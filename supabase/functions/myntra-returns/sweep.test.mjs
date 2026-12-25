@@ -88,13 +88,22 @@ test('dry mode, and a dry check in live mode, receive and write nothing', async 
   }
 });
 
-test('a return Unicommerce has not moved past CREATED is left to a person', async () => {
+test("a delivered customer return still CREATED in Unicommerce: Nykaa's is received, Myntra's is left to a person", async () => {
   const w = world();
   w.add('1', M.back.customer, { kind: 'customer', status: 'CREATED' });
   const out = await w.sweep();
+  const nykaa = M.id === 'nykaa';
+  assert.equal(w.uc.completed.length, nykaa ? 1 : 0);
+  assert.equal(out.attention.length, nykaa ? 0 : 1);
+  assert.equal(w.log()[0].status, nykaa ? 'received' : 'attention');
+});
+
+test('a CREATED return that is not delivered yet, or a CREATED courier return, is never received', async () => {
+  const w = world();
+  w.add('1', M.away, { kind: 'customer', status: 'CREATED' });
+  w.add('2', M.back.rto, { status: 'CREATED' });
+  await w.sweep();
   assert.equal(w.uc.completed.length, 0);
-  assert.equal(out.attention.length, 1);
-  assert.equal(w.log()[0].status, 'attention');
 });
 
 test('the per-run limit holds and the rest follow', async () => {
