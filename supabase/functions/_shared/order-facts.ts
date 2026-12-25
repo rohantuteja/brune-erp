@@ -84,6 +84,7 @@ export type RawInputs = {
   remittance?: { utr: string; date: string; amount: number | null } | null;   // the COD money paid by the courier (UTR set)
   gatewayPayouts?: Array<{ date: string; utr: string; gross: number; fee: number; tax: number; net: number; ref?: string }>;   // GoKwik's settlement report rows for this order ([] = none yet; absent = not looked up)
   adjustments?: Array<{ kind: 'goodwill_credit'; amount: number; reason: string; approved_by: string }>;   // ledger_adjustments for this order
+  handCredits?: Array<{ kind: 'goodwill' | 'credit_note'; amount: number; credit_date: string; qty?: number; decided_by: string }>;   // store_credit_decisions
   // The instant Unicommerce started (app_settings.uc_orders_from). An order placed from then on with no sale invoice waits for it
   // (facts.waiting); without this, or for an older order, Shopify's own amounts are used as before.
   ucFrom?: string;
@@ -335,6 +336,7 @@ export function buildFacts(inp: RawInputs): Built {
       rtoOnTheWay: rtoOnTheWay ? { state: rtoOnTheWay.state, since: rtoOnTheWay.on || undefined } : undefined,
       remitted: delivered && inp.remittance ? { date: inp.remittance.date, amount: inp.remittance.amount ?? delivered.amount, utr: inp.remittance.utr } : undefined,
       approved: (inp.adjustments ?? []).map(a => ({ kind: a.kind, amount: Number(a.amount), reason: a.reason, by: a.approved_by })),
+      ...(inp.handCredits?.length ? { handCredits: inp.handCredits.map(h => ({ kind: h.kind, amount: Number(h.amount), date: h.credit_date, qty: h.qty, by: h.decided_by })) } : {}),
     },
     notes,
   };
