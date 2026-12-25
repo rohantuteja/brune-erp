@@ -92,12 +92,10 @@ The same job as `myntra-returns` (`_shared/returns-job.ts`, rules in `_shared/my
 `docs/myntra-returns.md`), with tables `nykaa_returns` / `nykaa_open_returns`, settings `nykaa_returns_*` and a schedule at 52 past every second
 hour (migration 069). The one difference: **Nykaa says where a returned parcel is in the return's `providerStatus`**; its `trackingStatus` stays
 `STATUS_NOT_DEFINED` / `CIR_STATUS_NOT_DEFINED`. "Back with us" is `COURIER_RETURN-RTO-DELIVERED` or `CUSTOMER_RETURN-DELIVERED`
-(also seen: `...-INTRANSIT`, `CUSTOMER_RETURN-OUTFORDELIVERY`). A delivered return that Unicommerce still shows as `CREATED` (no parcel
-number) is left to a person, as any odd state is.
+(also seen: `...-INTRANSIT`, `CUSTOMER_RETURN-OUTFORDELIVERY`). A delivered **customer** return that Unicommerce still shows as `CREATED` (no courier or parcel number recorded) is received too: the owner's
+decision of 25 Dec 2026 is to take the courier's "delivered" as correct until a scanning screen exists. Myntra's rule is unchanged.
 
-Seen on 25 Dec 2026: 36 returns open and none ever received: 18 delivered back (2 of them still `CREATED`), 4 out for delivery, 14 on their way.
-Dry until `nykaa_returns_mode = "live"`; go live with a limit of 1 and have the warehouse confirm that parcel before raising it (the
-receive call has not yet been made for a Nykaa return).
+Live since 25 Dec 2026 (`nykaa_returns_mode = "live"`, limit 50). On the first day 36 returns were open and none had ever been received.
 
 ## Not built yet (each needs real Nykaa data first)
 
