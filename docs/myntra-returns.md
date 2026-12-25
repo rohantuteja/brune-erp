@@ -1,5 +1,7 @@
 # Myntra returns: received in Unicommerce automatically
 
+The job's code is `supabase/functions/_shared/returns-job.ts`, shared with `nykaa-returns` (Nykaa's returns: `docs/nykaa-fashion.md`); `myntra-returns/index.ts` only starts it for Myntra. A change there changes both.
+
 Function `myntra-returns` (migration 039, rules in `_shared/myntra-returns.ts`, panel in Analytics → Myntra → Myntra returns).
 Written 17 Nov 2026 on the owner's instruction: the team is small and cannot check every parcel before restocking it, so whatever
 the courier brings back is received in Unicommerce at once; the odd wrong or damaged piece is fixed by hand afterwards.

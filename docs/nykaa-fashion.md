@@ -51,8 +51,7 @@ PROCESSING; it now falls back to searching channel by channel (SHOPIFY, CUSTOM, 
   Tally file creates it; its vouchers carry the sale invoice as the bill, like Myntra's.
 - **Stock audit** replays Nykaa orders too.
 - **Invoice, label and dispatch**: automatic, by its own job (`nykaa-fulfil`, next section).
-- **Myntra's own jobs leave Nykaa alone**: `myntra-returns` reads only Myntra rows and refuses a non-Myntra order; `myntra-fulfil`
-  works on MYNTRAPPMP only.
+- **Returns**: received automatically by its own job (`nykaa-returns`, below). Myntra's jobs leave Nykaa alone: each job reads only its own channel's rows.
 
 Checked on the real orders (5 Dec 2026, read-only, run through the new rules locally): 12 orders, 10 invoiced (₹19,133; 5% and 18%
 by price; IGST, or CGST + SGST for the one to Uttar Pradesh), 2 cancelled before invoicing (left out); every sale voucher balances on
@@ -73,9 +72,9 @@ and `myntra-fulfil` each run it on their own marketplace, so neither can touch t
 | How open orders are found | the order search | the package search (above), packages `CREATED` or `READY_TO_SHIP` |
 | The label file | the invoice page, then a 4 x 6 inch label page | the label alone, on a page of 1000 x 1417 points |
 
-The page is `MyntraSection.jsx` with `market="nykaa"`: the same boxes, lists, label PDF and pick list. Two things of Myntra's are not on it:
-the "Courier labels only" tick box (there is no invoice page to leave out: Unicommerce's channel settings are label type LABEL_ONLY,
-"Skip Invoice URL") and the returns panel (Nykaa's returns are not received by the ERP yet).
+The page is `MyntraSection.jsx` with `market="nykaa"`: the same boxes, lists, label PDF, pick list and returns panel. One thing of Myntra's is not
+on it: the "Courier labels only" tick box (there is no invoice page to leave out: Unicommerce's channel settings are label type LABEL_ONLY,
+"Skip Invoice URL").
 
 **Labels.** Each label is put on a 4 x 6 inch page like Myntra's, so both print on the same paper with the same printer settings. Checked on a
 real label of each courier in use (Bluedart, Ekart, Delhivery Express and Surface, Shadowfax Express and Surface): the whole label is on
@@ -85,14 +84,23 @@ the page, nothing cut off.
 courier, the tracking number and the label link; closing a manifest makes it `DISPATCHED`. A manifest made by hand for Nykaa has the same shape as
 the ones the job makes for Myntra. That day's two open orders, run through the job in dry mode, came out as "would invoice".
 
-**Not proven until the first live order:** the two calls that change something (`createInvoiceAndAllocateShippingProvider` and
-`shippingManifest/createclose`) have only been made for Myntra's orders. Go live with a limit of 1, check that order in Unicommerce and on
-Nykaa's portal, then raise the limit.
+**Live since 25 Dec 2026** (limit 50). The first three orders (BRUN02276, BRUN02278, BRUN02280) were invoiced and dispatched by the job.
+
+## Returns: received automatically, as Myntra's (`nykaa-returns`)
+
+The same job as `myntra-returns` (`_shared/returns-job.ts`, rules in `_shared/myntra-returns.ts`, actions and safeguards in
+`docs/myntra-returns.md`), with tables `nykaa_returns` / `nykaa_open_returns`, settings `nykaa_returns_*` and a schedule at 52 past every second
+hour (migration 069). The one difference: **Nykaa says where a returned parcel is in the return's `providerStatus`**; its `trackingStatus` stays
+`STATUS_NOT_DEFINED` / `CIR_STATUS_NOT_DEFINED`. "Back with us" is `COURIER_RETURN-RTO-DELIVERED` or `CUSTOMER_RETURN-DELIVERED`
+(also seen: `...-INTRANSIT`, `CUSTOMER_RETURN-OUTFORDELIVERY`). A delivered return that Unicommerce still shows as `CREATED` (no parcel
+number) is left to a person, as any odd state is.
+
+Seen on 25 Dec 2026: 36 returns open and none ever received: 18 delivered back (2 of them still `CREATED`), 4 out for delivery, 14 on their way.
+Dry until `nykaa_returns_mode = "live"`; go live with a limit of 1 and have the warehouse confirm that parcel before raising it (the
+receive call has not yet been made for a Nykaa return).
 
 ## Not built yet (each needs real Nykaa data first)
 
-- **Returns received automatically** (as `myntra-returns` does for Myntra): needs Nykaa returns in Unicommerce to learn which tracking
-  status means "back with us", and Nykaa's return policy.
 - **Settlement import + bank match**: needs a sample of Nykaa's payout report and the first payout in a bank statement (expected
   in January 2027). Then Nykaa's charges, TCS and TDS are booked per order like Myntra's, and its receivable
   closes. Bank bucket `Nykaa receivable (order control)` comes with it.

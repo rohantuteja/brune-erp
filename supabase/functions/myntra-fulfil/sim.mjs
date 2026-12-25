@@ -37,7 +37,7 @@ export async function loadJob(fn = 'myntra-fulfil') {
 }
 
 // ── Fake database ─────────────────────────────────────────────────────────────────────────────
-const PK = { myntra_fulfilments: 'package_code', nykaa_fulfilments: 'package_code', app_settings: 'key' };
+const PK = { myntra_fulfilments: 'package_code', nykaa_fulfilments: 'package_code', app_settings: 'key', myntra_returns: 'return_code', nykaa_returns: 'return_code', myntra_open_returns: 'return_code', nykaa_open_returns: 'return_code', myntra_order_lines: 'item_code' };
 
 function match(row, f) {
   const v = row[f.col];
@@ -63,7 +63,7 @@ const lt = (row, f) => row[f.col] !== null && row[f.col] !== undefined && String
 export class FakeDb {
   constructor(settings = {}, table = 'myntra_fulfilments') {
     this.table = table;                 // the one rows() and row() read
-    this.tables = { myntra_fulfilments: [], nykaa_fulfilments: [], app_settings: [], private_secrets: [{ key: 'erp_stock_cron_key', value: 'cron-key' }], unicommerce_token: [{ id: true, access_token: 'tok', refresh_token: 'r', expires_at: '2999-01-01T00:00:00Z' }] };
+    this.tables = { myntra_returns: [], nykaa_returns: [], myntra_open_returns: [], nykaa_open_returns: [], myntra_order_lines: [], myntra_fulfilments: [], nykaa_fulfilments: [], app_settings: [], private_secrets: [{ key: 'erp_stock_cron_key', value: 'cron-key' }], unicommerce_token: [{ id: true, access_token: 'tok', refresh_token: 'r', expires_at: '2999-01-01T00:00:00Z' }] };
     for (const [key, value] of Object.entries(settings)) this.tables.app_settings.push({ key, value });
     this.uc = null;
     this.writes = 0;
@@ -72,6 +72,14 @@ export class FakeDb {
   row(code) { return this.rows().find(r => r.package_code === code); }
   from(table) { return new Query(this, table); }
   async rpc(name, args) {
+    if (name === 'uc_orders_get') {
+      const orders = [];
+      for (const code of args.p_codes) {
+        const r = JSON.parse((await this.uc.handle('/services/rest/v1/oms/saleorder/get', { code })).content);
+        orders.push(r.successful ? { code, ok: true, order: r.saleOrderDTO } : { code, ok: false, status: 200, errors: r.errors });
+      }
+      return { data: { orders }, error: null };
+    }
     if (name !== 'uc_post') throw new Error(`fake db: rpc ${name}`);
     try { return { data: await this.uc.handle(args.p_path, args.p_body), error: null }; }
     catch (e) { return { data: null, error: { message: e.message } }; }
@@ -80,10 +88,12 @@ export class FakeDb {
 
 class Query {
   constructor(db, table) { this.db = db; this.table = table; this.op = 'select'; this.filters = []; this.order_ = null; this.limit_ = null; this.returning = false; this.single_ = false; }
-  select() { if (this.op !== 'select') this.returning = true; return this; }
+  select(_cols, o) { if (this.op !== 'select') this.returning = true; if (o?.head) this.count_ = true; return this; }
+  delete() { this.op = 'delete'; return this; }
+  range(from, to) { this.range_ = [from, to]; return this; }
   insert(p) { this.op = 'insert'; this.payload = p; return this; }
   update(p) { this.op = 'update'; this.payload = p; return this; }
-  upsert(p, o) { this.op = 'upsert'; this.payload = p; this.onConflict = o?.onConflict; return this; }
+  upsert(p, o) { this.op = 'upsert'; this.payload = p; this.onConflict = o?.onConflict; this.ignore_ = o?.ignoreDuplicates; return this; }
   eq(col, val) { this.filters.push({ op: 'eq', col, val }); return this; }
   in(col, val) { this.filters.push({ op: 'in', col, val }); return this; }
   is(col, val) { this.filters.push({ op: 'is', col, val }); return this; }
@@ -113,12 +123,14 @@ class Query {
       const list = Array.isArray(this.payload) ? this.payload : [this.payload];
       for (const p of list) {
         const at = t.find(r => r[pk] === p[pk]);
-        if (at) Object.assign(at, p); else t.push({ ...p });
+        if (at) { if (!this.ignore_) Object.assign(at, p); } else t.push({ ...p });
         this.db.writes++;
       }
       return { data: null, error: null };
     }
     let rows = t.filter(r => this.matches(r));
+    if (this.op === 'delete') { for (const r of rows) t.splice(t.indexOf(r), 1); this.db.writes += rows.length; return { data: null, error: null }; }
+    if (this.count_) return { data: null, count: rows.length, error: null };
     if (this.op === 'update') {
       for (const r of rows) Object.assign(r, this.payload);
       this.db.writes += rows.length;
@@ -128,6 +140,7 @@ class Query {
       const { col, asc } = this.order_;
       rows = [...rows].sort((a, b) => (String(a[col] ?? '') < String(b[col] ?? '') ? -1 : 1) * (asc ? 1 : -1));
     }
+    if (this.range_) rows = rows.slice(this.range_[0], this.range_[1] + 1);
     if (this.limit_ !== null) rows = rows.slice(0, this.limit_);
     rows = rows.map(clone);
     if (this.single_) return { data: rows[0] ?? null, error: null };

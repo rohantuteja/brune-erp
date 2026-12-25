@@ -14,7 +14,7 @@ import { RefreshCw, Printer, Search, X, Info, Play, AlertCircle, CheckCircle2, D
 // label not yet printed, then "I printed them". Rules and design: docs/myntra-fulfilment.md.
 //
 // Analytics → Nykaa is this same page on Nykaa Fashion's orders: nykaa-fulfil does for them exactly what myntra-fulfil does for
-// Myntra's (docs/nykaa-fashion.md). Its label file has no invoice page, and its returns are not received by the ERP yet.
+// Myntra's (docs/nykaa-fashion.md). Its label file has no invoice page.
 
 const MARKETS = {
   myntra: { id: 'myntra', name: 'Myntra', fn: 'myntra-fulfil', table: 'myntra_fulfilments', invoiceInLabelFile: true },
@@ -393,7 +393,7 @@ export default function MyntraSection({ market = 'myntra', showToast }) {
         <Pagination page={page} pageSize={size} total={shown.length} onPage={n => setP({ mypage: String(n) })} onPageSize={n => setP({ mysize: String(n), mypage: '1' })} noun="packages" />
       </div>
 
-      {market === 'myntra' && <MyntraReturnsPanel />}
+      <MyntraReturnsPanel key={market} market={market} />
     </div>
   );
 }

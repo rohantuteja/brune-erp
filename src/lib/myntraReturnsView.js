@@ -29,13 +29,18 @@ export function splitAttention(rows) {
 const TRACKING_TEXT = {
   CIR_COURIER_ASSIGNED: 'Pickup arranged',
   RTO_INITIATED: 'On its way back',
-  STATUS_NOT_DEFINED: 'No status from Myntra yet',
   CIR_DELIVERED_TO_SELLER: 'Back with us, being received',
   RTO_DELIVERED_TO_SELLER: 'Back with us, being received',
+  // Nykaa writes where the parcel is in other words (the return's providerStatus)
+  'CUSTOMER_RETURN-INTRANSIT': 'On its way back',
+  'CUSTOMER_RETURN-OUTFORDELIVERY': 'Out for delivery to us',
+  'CUSTOMER_RETURN-DELIVERED': 'Back with us, being received',
+  'COURIER_RETURN-RTO-INTRANSIT': 'On its way back',
+  'COURIER_RETURN-RTO-DELIVERED': 'Back with us, being received',
 };
 
-export function trackingText(code) {
-  if (!code) return 'No status from Myntra yet';
+export function trackingText(code, name = 'Myntra') {
+  if (!code || code === 'STATUS_NOT_DEFINED') return `No status from ${name} yet`;
   return TRACKING_TEXT[code] ?? String(code).replace(/_/g, ' ').toLowerCase();
 }
 
