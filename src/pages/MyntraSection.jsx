@@ -12,13 +12,19 @@ import { RefreshCw, Printer, Search, X, Info, Play, AlertCircle, CheckCircle2, D
 // myntra-fulfil function every 5 minutes, as soon as Myntra allows (it holds holiday orders as "upcoming" and refuses
 // the invoice until their time). This page shows what the job did, and is where the labels are printed: one PDF of every
 // label not yet printed, then "I printed them". Rules and design: docs/myntra-fulfilment.md.
+//
+// Analytics → Nykaa is this same page on Nykaa Fashion's orders: nykaa-fulfil does for them exactly what myntra-fulfil does for
+// Myntra's (docs/nykaa-fashion.md). Its label file has no invoice page, and its returns are not received by the ERP yet.
 
-const callMyntra = (body) => callFunction('myntra-fulfil', body);
+const MARKETS = {
+  myntra: { id: 'myntra', name: 'Myntra', fn: 'myntra-fulfil', table: 'myntra_fulfilments', invoiceInLabelFile: true },
+  nykaa: { id: 'nykaa', name: 'Nykaa', fn: 'nykaa-fulfil', table: 'nykaa_fulfilments', invoiceInLabelFile: false },
+};
 const URL_DEFAULTS = { myview: 'print', myq: '', mypage: '1', mysize: '25' };
 
-const VIEWS = [
+const viewsOf = (m) => [
   { id: 'print', label: 'Labels to print' },
-  { id: 'waiting', label: 'Waiting for Myntra' },
+  { id: 'waiting', label: `Waiting for ${m.name}` },
   { id: 'dispatch', label: 'To dispatch' },
   { id: 'attention', label: 'Needs attention' },
   { id: 'today', label: 'Dispatched today' },
@@ -53,7 +59,7 @@ function base64ToBlobUrl(b64) {
 }
 
 // ── Mode: dry run or live ───────────────────────────────────────────────────────────────────────
-function ModeBar({ status, onChanged }) {
+function ModeBar({ m, status, onChanged }) {
   const [limit, setLimit] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -64,7 +70,7 @@ function ModeBar({ status, onChanged }) {
   const run = async (label, body, after) => {
     setBusy(label); setError('');
     try {
-      const { ok, json } = await callMyntra(body);
+      const { ok, json } = await callFunction(m.fn, body);
       if (!ok) throw new Error(json.error || 'The request failed');
       after?.(json);
     } catch (e) { setError(e.message); } finally { setBusy(''); }
@@ -114,7 +120,7 @@ function ModeBar({ status, onChanged }) {
       {plan && (
         <div className="mt-2 bg-white/70 rounded border border-stone-200 px-2.5 py-2 text-stone-800 space-y-0.5">
           <div className="flex items-center gap-1 font-medium">Dry check <button type="button" onClick={() => setPlan(null)} aria-label="Close" className="ml-auto p-0.5 hover:bg-stone-100 rounded"><X className="w-3 h-3" /></button></div>
-          <div>{plan.orders} open Myntra order{plan.orders === 1 ? '' : 's'}; Unicommerce was asked about {plan.looked_at}.</div>
+          <div>{plan.orders} open {m.name} order{plan.orders === 1 ? '' : 's'}; Unicommerce was asked about {plan.looked_at}.</div>
           <div>Would invoice and label: {plan.would_invoice.length ? plan.would_invoice.join(', ') : 'none'}</div>
           <div>Would dispatch (invoiced already): {plan.would_dispatch.length ? plan.would_dispatch.join(', ') : 'none'}</div>
           {plan.deferred > 0 && <div>{plan.deferred} more would wait for the next run (limit {plan.limit} per run).</div>}
@@ -126,7 +132,7 @@ function ModeBar({ status, onChanged }) {
 }
 
 // ── Print the labels not printed yet ────────────────────────────────────────────────────────────
-function PrintPanel({ queue, onDone }) {
+function PrintPanel({ m, queue, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [made, setMade] = useState(null);          // { url, codes, missing }
@@ -141,7 +147,7 @@ function PrintPanel({ queue, onDone }) {
   const buildPick = async () => {
     setPickBusy(true); setError('');
     try {
-      const { ok, json } = await callMyntra({ action: 'picklist' });
+      const { ok, json } = await callFunction(m.fn, { action: 'picklist' });
       if (!ok) throw new Error(json.error || 'The request failed');
       if (!json.pdf) { setPick({ url: null, packages: 0, units: 0, skus: 0, missing: json.missing ?? [] }); return; }
       if (pickRef.current) URL.revokeObjectURL(pickRef.current);
@@ -153,7 +159,7 @@ function PrintPanel({ queue, onDone }) {
   const build = async () => {
     setBusy(true); setError('');
     try {
-      const { ok, json } = await callMyntra({ action: 'labels', labels_only: labelsOnly });
+      const { ok, json } = await callFunction(m.fn, { action: 'labels', labels_only: labelsOnly });
       if (!ok) throw new Error(json.error || 'The request failed');
       if (!json.pdf) { setMade({ url: null, codes: [], missing: json.missing ?? [] }); return; }
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
@@ -165,7 +171,7 @@ function PrintPanel({ queue, onDone }) {
   const printed = async () => {
     setBusy(true); setError('');
     try {
-      const { ok, json } = await callMyntra({ action: 'mark_printed', codes: made.codes });
+      const { ok, json } = await callFunction(m.fn, { action: 'mark_printed', codes: made.codes });
       if (!ok) throw new Error(json.error || 'The request failed');
       setMade(null);
       await onDone();
@@ -190,10 +196,12 @@ function PrintPanel({ queue, onDone }) {
           </div>
         )}
       </div>
-      <label className="flex items-center gap-1.5 text-xs text-stone-700">
-        <input type="checkbox" checked={labelsOnly} onChange={e => { setLabelsOnly(e.target.checked); setMade(null); }} className="rounded border-stone-300" />
-        Courier labels only (leave the invoice pages out)
-      </label>
+      {m.invoiceInLabelFile && (
+        <label className="flex items-center gap-1.5 text-xs text-stone-700">
+          <input type="checkbox" checked={labelsOnly} onChange={e => { setLabelsOnly(e.target.checked); setMade(null); }} className="rounded border-stone-300" />
+          Courier labels only (leave the invoice pages out)
+        </label>
+      )}
       <div className="text-[11px] text-stone-500">Covers every order the job handled, including ones you invoiced yourself on the dashboard. A label stays on this list until you confirm you printed it, or mark it printed.</div>
       {error && <div className="text-xs text-red-700 flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5" />{error}</div>}
       {pick && (
@@ -203,7 +211,7 @@ function PrintPanel({ queue, onDone }) {
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               <span>Pick list: <b>{pick.units}</b> unit{pick.units === 1 ? '' : 's'}, <b>{pick.skus}</b> SKU{pick.skus === 1 ? '' : 's'}, for <b>{pick.packages}</b> parcel{pick.packages === 1 ? '' : 's'}.</span>
               <a href={pick.url} target="_blank" rel="noreferrer" className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1">Open to print</a>
-              <a href={pick.url} download={`myntra-pick-list-${localToday()}.pdf`} className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1"><Download className="w-3 h-3" />Download</a>
+              <a href={pick.url} download={`${m.id}-pick-list-${localToday()}.pdf`} className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1"><Download className="w-3 h-3" />Download</a>
               <button type="button" onClick={() => setPick(null)} aria-label="Close the pick list" className="p-1 rounded hover:bg-stone-200"><X className="w-3 h-3" /></button>
             </div>
           ) : (
@@ -222,9 +230,9 @@ function PrintPanel({ queue, onDone }) {
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span><b>{made.codes.length}</b> {labelsOnly ? 'label' : 'invoice + label'}{made.codes.length === 1 ? '' : 's'} in one PDF{labelsOnly ? ' (invoices left out)' : ''}.</span>
+                <span><b>{made.codes.length}</b> {labelsOnly ? 'label' : 'invoice + label'}{made.codes.length === 1 ? '' : 's'} in one PDF{labelsOnly && m.invoiceInLabelFile ? ' (invoices left out)' : ''}.</span>
                 <a href={made.url} target="_blank" rel="noreferrer" className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1">Open to print</a>
-                <a href={made.url} download={`myntra-${labelsOnly ? 'labels' : 'invoices-labels'}-${localToday()}.pdf`} className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1"><Download className="w-3 h-3" />Download</a>
+                <a href={made.url} download={`${m.id}-${labelsOnly ? 'labels' : 'invoices-labels'}-${localToday()}.pdf`} className="h-7 px-2.5 rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1"><Download className="w-3 h-3" />Download</a>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-stone-600">Once they are printed:</span>
@@ -247,7 +255,8 @@ function PrintPanel({ queue, onDone }) {
 }
 
 // ── The page ────────────────────────────────────────────────────────────────────────────────────
-export default function MyntraSection({ showToast }) {
+export default function MyntraSection({ market = 'myntra', showToast }) {
+  const m = MARKETS[market];
   const [p, setP] = useUrlParams(URL_DEFAULTS, 'myntra');
   const [rows, setRows] = useState([]);
   const [status, setStatus] = useState(null);
@@ -260,13 +269,13 @@ export default function MyntraSection({ showToast }) {
   const load = useCallback(async () => {
     setError('');
     const [{ data, error: err }, st] = await Promise.all([
-      supabase.from('myntra_fulfilments').select('*').order('created_at', { ascending: false }).limit(1000),
-      callMyntra({ action: 'status' }).catch(() => null),
+      supabase.from(m.table).select('*').order('created_at', { ascending: false }).limit(1000),
+      callFunction(m.fn, { action: 'status' }).catch(() => null),
     ]);
     if (err) setError(err.message); else setRows(data ?? []);
     if (st?.ok) setStatus(st.json);
     setLoading(false);
-  }, []);
+  }, [m]);
   useEffect(() => { load(); }, [load]);
 
   const counts = useMemo(() => viewCounts(rows, today), [rows, today]);
@@ -279,7 +288,7 @@ export default function MyntraSection({ showToast }) {
   const retry = async (code) => {
     setRetrying(code);
     try {
-      const { ok, json } = await callMyntra({ action: 'retry', package_code: code });
+      const { ok, json } = await callFunction(m.fn, { action: 'retry', package_code: code });
       if (!ok) throw new Error(json.error || 'The request failed');
       showToast?.(`${code} will be tried again at the next run`);
       await load();
@@ -290,7 +299,7 @@ export default function MyntraSection({ showToast }) {
   const markPrinted = async (code) => {
     setMarking(code);
     try {
-      const { ok, json } = await callMyntra({ action: 'mark_printed', codes: [code] });
+      const { ok, json } = await callFunction(m.fn, { action: 'mark_printed', codes: [code] });
       if (!ok) throw new Error(json.error || 'The request failed');
       await load();
     } catch (e) { setError(e.message); } finally { setMarking(''); }
@@ -299,28 +308,28 @@ export default function MyntraSection({ showToast }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold text-stone-900">Myntra orders</h2>
-        <span className="text-[11px] text-stone-500 inline-flex items-center gap-1"><Info className="w-3 h-3" />Invoiced, labelled and dispatched in Unicommerce every 5 minutes, as soon as Myntra allows</span>
+        <h2 className="text-sm font-semibold text-stone-900">{m.name} orders</h2>
+        <span className="text-[11px] text-stone-500 inline-flex items-center gap-1"><Info className="w-3 h-3" />Invoiced, labelled and dispatched in Unicommerce every 5 minutes, as soon as {m.name} allows</span>
         <button type="button" onClick={() => { setLoading(true); load(); }} className="ml-auto h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1">
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />Reload
         </button>
       </div>
 
-      <ModeBar status={status} onChanged={(s) => { setStatus(s); load(); }} />
+      <ModeBar m={m} status={status} onChanged={(s) => { setStatus(s); load(); }} />
       {error && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">{error}</div>}
 
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         <StatCard label="Labels to print" value={counts.print} sub="not marked printed" tone={counts.print ? 'text-amber-800' : 'text-stone-900'} onClick={() => setP({ myview: 'print', mypage: '1' })} active={p.myview === 'print'} />
-        <StatCard label="Waiting for Myntra" value={counts.waiting} sub="holiday / upcoming orders" onClick={() => setP({ myview: 'waiting', mypage: '1' })} active={p.myview === 'waiting'} />
+        <StatCard label={`Waiting for ${m.name}`} value={counts.waiting} sub="holiday / upcoming orders" onClick={() => setP({ myview: 'waiting', mypage: '1' })} active={p.myview === 'waiting'} />
         <StatCard label="To dispatch" value={counts.dispatch} sub="invoiced, not dispatched" onClick={() => setP({ myview: 'dispatch', mypage: '1' })} active={p.myview === 'dispatch'} />
         <StatCard label="Needs attention" value={counts.attention} sub="failed or stuck" tone={counts.attention ? 'text-red-700' : 'text-stone-900'} onClick={() => setP({ myview: 'attention', mypage: '1' })} active={p.myview === 'attention'} />
         <StatCard label="Dispatched today" value={counts.today} sub="on a closed manifest" tone="text-emerald-800" onClick={() => setP({ myview: 'today', mypage: '1' })} active={p.myview === 'today'} />
       </div>
 
-      <PrintPanel queue={queue} onDone={load} />
+      <PrintPanel m={m} queue={queue} onDone={load} />
 
       <div className="flex flex-wrap items-center gap-2">
-        <Pills options={VIEWS.map(v => ({ ...v, count: counts[v.id] }))} value={p.myview} onChange={id => setP({ myview: id, mypage: '1' })} />
+        <Pills options={viewsOf(m).map(v => ({ ...v, count: counts[v.id] }))} value={p.myview} onChange={id => setP({ myview: id, mypage: '1' })} />
         <div className="relative ml-auto">
           <Search className="w-3.5 h-3.5 absolute left-2 top-2.5 text-stone-400" />
           <input value={p.myq} onChange={e => setP({ myq: e.target.value, mypage: '1' })} placeholder="Package, invoice, tracking…" aria-label="Search"
@@ -330,8 +339,8 @@ export default function MyntraSection({ showToast }) {
 
       <div className="bg-white rounded-lg border border-stone-200 overflow-x-auto">
         {!pageRows.length ? (
-          <EmptyState title={loading ? 'Loading…' : rows.length ? 'Nothing in this list' : 'No Myntra order handled yet'}
-            hint={rows.length ? 'Try another list above.' : 'Orders appear here once the job is live and finds an open Myntra order.'} />
+          <EmptyState title={loading ? 'Loading…' : rows.length ? 'Nothing in this list' : `No ${m.name} order handled yet`}
+            hint={rows.length ? 'Try another list above.' : `Orders appear here once the job is live and finds an open ${m.name} order.`} />
         ) : (
           <table className="w-full text-xs">
             <thead>
@@ -354,8 +363,8 @@ export default function MyntraSection({ showToast }) {
                     <div className="text-[11px] text-stone-500">{r.payment === 'cod' ? 'COD' : 'Prepaid'}{r.source === 'dashboard' ? ' · invoiced on the dashboard' : ''}</div>
                   </td>
                   <td className="px-3 py-2">
-                    <span className={`inline-block px-1.5 py-0.5 rounded border text-[11px] ${STATUS_STYLE[r.status] ?? STATUS_STYLE.working}`}>{STATUS_TEXT[r.status] ?? r.status}</span>
-                    {r.status === 'held' && r.next_try_at && <div className="text-[11px] text-stone-500 mt-0.5">Myntra allows it from {fmtWhen(r.next_try_at)}</div>}
+                    <span className={`inline-block px-1.5 py-0.5 rounded border text-[11px] ${STATUS_STYLE[r.status] ?? STATUS_STYLE.working}`}>{r.status === 'held' ? `Waiting for ${m.name}` : STATUS_TEXT[r.status] ?? r.status}</span>
+                    {r.status === 'held' && r.next_try_at && <div className="text-[11px] text-stone-500 mt-0.5">{m.name} allows it from {fmtWhen(r.next_try_at)}</div>}
                     {(r.status === 'failed' || r.status === 'attention') && (
                       <div className="text-[11px] text-red-700 mt-0.5 max-w-xs">
                         {r.detail}
@@ -384,7 +393,7 @@ export default function MyntraSection({ showToast }) {
         <Pagination page={page} pageSize={size} total={shown.length} onPage={n => setP({ mypage: String(n) })} onPageSize={n => setP({ mysize: String(n), mypage: '1' })} noun="packages" />
       </div>
 
-      <MyntraReturnsPanel />
+      {market === 'myntra' && <MyntraReturnsPanel />}
     </div>
   );
 }

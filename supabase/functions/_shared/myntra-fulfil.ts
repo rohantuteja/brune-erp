@@ -1,4 +1,5 @@
 // Myntra orders: invoice and label, then dispatch, as soon as Myntra allows (myntra-fulfil)
+// Nykaa's orders go through the same rules (nykaa-fulfil); the job both run is _shared/fulfil-job.ts.
 //
 // Myntra measures how fast a seller marks an order dispatched in Unicommerce, so the ERP does the
 // steps a person does on the Shipments screen: "generate invoice and label" (the package goes to
@@ -60,7 +61,7 @@ export const paymentOf = (method: string | null | undefined): 'cod' | 'prepaid' 
 // What to do with one package now. Only CREATED packages are invoiced and only READY_TO_SHIP ones
 // dispatched, whoever made them ready: a package a person invoiced on the dashboard is dispatched
 // too. Anything else (picking, packed, manifested, dispatched, cancelled, returned) is left alone.
-export function planPackage(pkg: Pkg, known: Known, now: Date): Plan {
+export function planPackage(pkg: Pkg, known: Known, now: Date, marketplace = 'Myntra'): Plan {
   if (known?.status === 'working' && known.claimed_at && now.getTime() - Date.parse(known.claimed_at) < CLAIM_STALE_MS) {
     return { step: 'skip', why: 'another run is working on it' };
   }
@@ -70,7 +71,7 @@ export function planPackage(pkg: Pkg, known: Known, now: Date): Plan {
     // CREATED; if it is READY_TO_SHIP anyway (a person invoiced it, or the call timed out but Unicommerce did it), the
     // invoice is done and only the dispatch is left, so it goes now.
     const invoiceWait = known.status === 'held' || known.status === 'failed';
-    if (!(invoiceWait && pkg.status === 'READY_TO_SHIP')) return { step: 'skip', why: known.status === 'held' ? 'Myntra not ready yet' : 'waiting to retry' };
+    if (!(invoiceWait && pkg.status === 'READY_TO_SHIP')) return { step: 'skip', why: known.status === 'held' ? `${marketplace} not ready yet` : 'waiting to retry' };
   }
   if (pkg.status === 'CREATED') return { step: 'invoice', why: 'no invoice yet' };
   if (pkg.status === 'READY_TO_SHIP') return { step: 'dispatch', why: 'invoiced, not dispatched' };
@@ -127,9 +128,9 @@ export function manifestOutcome(data: any): ManifestResult {
 
 // Body for createclose, for one courier's packages. No shippingMethodCode: that would tie the
 // manifest to prepaid or COD only, where Quick Dispatch leaves it as "Any".
-export function manifestBody(provider: string, packageCodes: string[]) {
+export function manifestBody(provider: string, packageCodes: string[], channel = CHANNEL) {
   return {
-    channel: CHANNEL,
+    channel,
     shippingProviderCode: provider,
     shippingProviderName: provider,
     thirdPartyShipping: true,
