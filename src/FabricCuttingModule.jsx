@@ -7,6 +7,7 @@ import { useAuth } from './contexts/AuthContext';
 import { usePermissions } from './contexts/PermissionsContext';
 import { supabase } from './lib/supabase';
 import { marketplaceSyncNote, velocitySplit } from './lib/pipelineVelocity';
+import { unlistedStats, snapshotUnlisted } from './lib/unlistedStock';
 import UserManagementPage from './pages/UserManagementPage';
 import ShopifyInventoryPage from './pages/ShopifyInventoryPage';
 import LedgerSection from './pages/LedgerSection';
@@ -6525,6 +6526,9 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
   const [shopifyCostedExpanded, setShopifyCostedExpanded] = useState(false);
   const [shopifyUncostedExpanded, setShopifyUncostedExpanded] = useState(false);
   const [shopifyNegativeExpanded, setShopifyNegativeExpanded] = useState(false);
+  const [unlistedRows, setUnlistedRows] = useState([]);
+  const [unlistedError, setUnlistedError] = useState(false);
+  const [unlistedExpanded, setUnlistedExpanded] = useState(false);
 
   // ── WIP Snapshot state ───────────────────────────────────────────────
   const [wipSnapshots, setWipSnapshots] = useState([]);
@@ -6590,6 +6594,12 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
     setShopifyLoading(false);
   };
 
+  const fetchUnlistedStock = async () => {
+    const { data, error } = await supabase.rpc('unlisted_finished_stock');
+    setUnlistedRows(data || []);
+    setUnlistedError(!!error);
+  };
+
   const fetchShopifyStockSnapshots = async () => {
     setShopifySnapshotsLoading(true);
     const { data } = await supabase
@@ -6605,11 +6615,12 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
     if (activeSection !== 'shopify_stock') return;
     fetchShopifyProducts();
     fetchShopifyStockSnapshots();
+    fetchUnlistedStock();
     // Auto-update when cron resyncs Shopify inventory
     const channel = supabase
       .channel('analytics_shopify_inv')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopify_inventory' },
-        () => fetchShopifyProducts())
+        () => { fetchShopifyProducts(); fetchUnlistedStock(); })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [activeSection]);
@@ -6734,7 +6745,14 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
       parseFloat(r.fabric_cost_per_pc || 0).toFixed(2),
       parseFloat(r.total_value || 0).toFixed(2),
     ]);
-    const csv = [header, ...dataRows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const extra = (snapshotUnlisted(snap)?.styles || []).map(r => [
+      r.style_code || '',
+      'Made, not listed yet',
+      r.total_pcs,
+      r.fabric_cost_per_pc == null ? '' : parseFloat(r.fabric_cost_per_pc).toFixed(2),
+      r.total_value == null ? '' : parseFloat(r.total_value).toFixed(2),
+    ]);
+    const csv = [header, ...dataRows, ...extra].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -7139,6 +7157,26 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
   }, [inventory, productionBatches, costings, getCostingTotal, runs, fabricTypes]);
 
   // ── Shopify Stock Value stats ────────────────────────────────────────
+  // Fabric cost of one piece of a style, or null when it has no costing.
+  const fabricCostPerPiece = (styleCode) => {
+    const costing = costings.find(c =>
+      (c.style_code || '').toUpperCase() === (styleCode || '').toUpperCase()
+    );
+    if (!costing) return null;
+    if (costing.fabric_cost_override != null) return parseFloat(costing.fabric_cost_override);
+    return (costing.fabric_lines || []).reduce((sum, line) => {
+      const ft = fabricTypes.find(f => f.id === line.fabric_type_id);
+      if (!ft?.supplier_rates?.length) return sum;
+      const maxCpm = Math.max(
+        ...ft.supplier_rates.map(r => {
+          if (ft.format === 'roll' && r.cost_per_kg && r.chadti > 0) return r.cost_per_kg / r.chadti;
+          return r.cost_per_m || 0;
+        }).filter(Boolean)
+      );
+      return sum + maxCpm * (parseFloat(line.avg_meters) || 0);
+    }, 0);
+  };
+
   const shopifyStockStats = useMemo(() => {
     if (shopifyProducts.length === 0) return null;
     const costed = [];
@@ -7168,29 +7206,11 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
       }
       if (qty === 0) continue;
 
-      const costing = costings.find(c =>
-        (c.style_code || '').toUpperCase() === (product.style_code || '').toUpperCase()
-      );
-      if (!costing) {
+      const fabricCostPerPc = fabricCostPerPiece(product.style_code);
+      if (fabricCostPerPc == null) {
         uncosted.push({ style_code: product.style_code, title: product.title, qty });
         continue;
       }
-
-      const autoFabricCost = (costing.fabric_lines || []).reduce((sum, line) => {
-        const ft = fabricTypes.find(f => f.id === line.fabric_type_id);
-        if (!ft?.supplier_rates?.length) return sum;
-        const maxCpm = Math.max(
-          ...ft.supplier_rates.map(r => {
-            if (ft.format === 'roll' && r.cost_per_kg && r.chadti > 0) return r.cost_per_kg / r.chadti;
-            return r.cost_per_m || 0;
-          }).filter(Boolean)
-        );
-        return sum + maxCpm * (parseFloat(line.avg_meters) || 0);
-      }, 0);
-
-      const fabricCostPerPc = costing.fabric_cost_override != null
-        ? parseFloat(costing.fabric_cost_override)
-        : autoFabricCost;
 
       const styleValue = qty * fabricCostPerPc;
       totalValue += styleValue;
@@ -7201,6 +7221,10 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
     uncosted.sort((a, b) => b.qty - a.qty);
     return { totalValue, costed, uncosted, negativeStyles };
   }, [shopifyProducts, costings, fabricTypes]);
+
+  const unlisted = useMemo(
+    () => unlistedStats(unlistedRows, fabricCostPerPiece),
+    [unlistedRows, costings, fabricTypes]);
 
   const sections = [
     { id: 'inventory', label: 'Inventory Value' },
@@ -8155,6 +8179,72 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
                 </div>
               </div>
 
+              {/* Listed + made but not listed = finished stock */}
+              <div className="bg-white rounded-lg border border-stone-200 overflow-hidden divide-y divide-stone-100">
+                {(() => {
+                  const listedPcs = [...shopifyStockStats.costed, ...shopifyStockStats.uncosted].reduce((n, r) => n + r.qty, 0);
+                  const money = v => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+                  const line = (label, pcs, value, strong) => (
+                    <div className={`flex items-center justify-between gap-3 px-3 sm:px-4 py-2.5 text-sm ${strong ? 'font-semibold text-stone-900 bg-stone-50' : 'text-stone-700'}`}>
+                      <span className="flex-1">{label}</span>
+                      <span className="text-right text-stone-500">{pcs} pcs</span>
+                      <span className="w-28 text-right">{value}</span>
+                    </div>
+                  );
+                  if (unlistedError) {
+                    return (
+                      <div className="px-3 sm:px-4 py-2.5 text-xs text-red-700 bg-red-50">
+                        Could not load the pieces made but not listed, so no finished-stock total is shown.
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      {line('Shopify stock', listedPcs, money(shopifyStockStats.totalValue))}
+                      {line('Made, not listed yet', unlisted.pcs, money(unlisted.value))}
+                      {line('Total finished stock', listedPcs + unlisted.pcs, money(shopifyStockStats.totalValue + unlisted.value), true)}
+                    </>
+                  );
+                })()}
+              </div>
+
+              {!unlistedError && unlisted.styles.length > 0 && (
+                <div className="bg-white rounded-lg border border-stone-200 overflow-hidden">
+                  <button
+                    onClick={() => setUnlistedExpanded(v => !v)}
+                    className="w-full flex items-center justify-between p-3 sm:p-4 hover:bg-stone-50 transition-colors"
+                  >
+                    <div className="text-left">
+                      <div className="text-sm font-medium text-stone-900">Made, not listed yet</div>
+                      <div className="text-xs text-stone-500 mt-0.5">
+                        {unlisted.styles.length} {unlisted.styles.length === 1 ? 'style' : 'styles'} with finished pieces not yet on sale
+                        {unlisted.uncosted > 0 && ` · ${unlisted.uncosted} without a costing, so no value`}
+                      </div>
+                    </div>
+                    {unlistedExpanded
+                      ? <ChevronUp className="w-4 h-4 text-stone-400 shrink-0" />
+                      : <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />}
+                  </button>
+                  {unlistedExpanded && (
+                    <div className="border-t border-stone-100 divide-y divide-stone-100">
+                      {unlisted.styles.map(row => (
+                        <div key={row.style_code} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <span className="font-mono text-sm font-medium text-stone-700">{row.style_code}</span>
+                            <span className="text-xs text-stone-400 ml-2">
+                              {row.pcs} pcs{row.cost != null && ` × ₹${row.cost.toFixed(2)}`}
+                            </span>
+                          </div>
+                          <span className="text-sm font-semibold text-stone-900 shrink-0">
+                            {row.value == null ? '—' : `₹${row.value.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Warnings */}
               {shopifyStockStats.uncosted.length > 0 && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800">
@@ -8342,6 +8432,12 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
                               <div className="text-xs text-stone-400 mt-0.5">
                                 {styleBreakdown.length} costed styles · {uncostedStyles.length} uncosted
                               </div>
+                              {snapshotUnlisted(snap) && (
+                                <div className="text-xs text-stone-500 mt-0.5">
+                                  Made, not listed: {snapshotUnlisted(snap).pcs} pcs, ₹{snapshotUnlisted(snap).value.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                  {' · '}Total finished: ₹{(totalVal + snapshotUnlisted(snap).value).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                </div>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               <span
