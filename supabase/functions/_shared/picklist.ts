@@ -1,4 +1,4 @@
-// The pick list for the Myntra labels still to print (myntra-fulfil, action `picklist`).
+// The pick list for the Myntra or Nykaa labels still to print (_shared/fulfil-job.ts, action `picklist`).
 //
 // Unicommerce's own pick list needs a package that has not been dispatched; the ERP dispatches within minutes of invoicing, so the
 // list is made here from the items of the packages themselves, in the layout of the one Unicommerce gives for Myntra:
@@ -71,6 +71,7 @@ export async function buildPicklistPdf(
   data: { rows: PickRow[]; parcels: Parcel[]; units: number },
   images: Map<string, Uint8Array>,
   now: Date,
+  marketplace = 'Myntra',
 ): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb } = lib;
   const doc = await PDFDocument.create();
@@ -87,7 +88,7 @@ export async function buildPicklistPdf(
     y = PAGE_H - MARGIN;
     if (first) {
       page.drawText('PICK LIST', { x: MARGIN, y: y - 16, size: 18, font: bold });
-      page.drawText(`Myntra orders: ${data.parcels.length} parcel${data.parcels.length === 1 ? '' : 's'}, ${data.units} unit${data.units === 1 ? '' : 's'}, ${data.rows.length} SKU${data.rows.length === 1 ? '' : 's'}`, { x: MARGIN, y: y - 34, size: 10, font });
+      page.drawText(`${marketplace} orders: ${data.parcels.length} parcel${data.parcels.length === 1 ? '' : 's'}, ${data.units} unit${data.units === 1 ? '' : 's'}, ${data.rows.length} SKU${data.rows.length === 1 ? '' : 's'}`, { x: MARGIN, y: y - 34, size: 10, font });
       y -= 48;
     }
     // table header

@@ -23,6 +23,8 @@ plan, so the only lever is making fewer calls. The aim for the rest of the cycle
 
 Not changed: `myntra-fulfil` stays at `*/5 * * * *` (dispatch speed is scored by Myntra; the owner chose to keep it).
 
+Added since: `nykaa-fulfil`, every 5 minutes (migration 068; its cost is in the last section).
+
 Kept after the cycle (not part of the revert): the Unicommerce token check once every 5 minutes (`_shared/unicommerce.ts`), the batched order
 reads (`public.uc_orders_get`, `readSaleOrders`), the nightly cleanup of pg_cron's history (`cron-history-cleanup`, migration 058).
 
@@ -67,3 +69,13 @@ extends `uc_trim_sale_order`; `uc_orders_get` is shared with the Myntra jobs, wh
 a third fewer lines for a large refresh. Checked before deploying on 120 real Myntra, Nykaa and Shopify orders (same facts, notes,
 entries and invoice requests from the old and new code) and after it on the live function (6 single orders and a 39-order report
 equal to the stored ledger).
+
+## 25 Dec 2026: the usage page, and Nykaa's fulfilment job
+
+Usage page on 25 Dec, about 13:50 IST: 0.688 GB of logs, with 14 days of the cycle left. A quiet day since 17 Dec writes 9 to 11.5 MB (18 Dec 11.5,
+20 Dec 8.8, 21 Dec 11.4, 24 Dec 9.7); 23 Dec, a day of deployments and ledger refreshes, wrote 40 MB.
+
+`nykaa-fulfil` runs every 5 minutes, the same as `myntra-fulfil`. Measured on `myntra-fulfil` that morning: a run with nothing to do writes 17 log
+lines, about 13 KB of billed log, so a 5-minute job costs about 4 MB a day (the 6 MB in the table above was an estimate). Expected at the end of the cycle:
+about 0.83 GB without Nykaa's job and 0.89 GB with it, if there are no more days like the 23rd (each takes about 30 MB of what is left).
+To save half of it: `select cron.alter_job((select jobid from cron.job where jobname = 'nykaa-fulfil'), schedule := '1-59/10 * * * *');`

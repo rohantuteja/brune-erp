@@ -1,7 +1,7 @@
 # Nykaa Fashion
 
 Nykaa Fashion is a marketplace like Myntra: Unicommerce channel `NYKAA_FASHION`, first orders on 30 Nov 2026. Nykaa sends the order to Unicommerce, Unicommerce invoices it to the end customer (B2C), Nykaa's couriers deliver it
-(Bluedart, NF Delhivery, Shadowfax: drop-ship), and Nykaa collects the money and pays us later. Unicommerce pushes the same stock pool
+(Bluedart, Ekart, NF Delhivery, Shadowfax: drop-ship), and Nykaa collects the money and pays us later. Unicommerce pushes the same stock pool
 to Shopify, Myntra and Nykaa.
 
 What differs between the marketplaces is kept in one list: `supabase/functions/_shared/marketplaces.ts` (functions) and
@@ -20,6 +20,7 @@ What does work, and what the ERP uses:
 |---|---|---|
 | List the orders | `oms/shippingPackage/search` `{ channelCode, searchOptions: { displayLength, displayStart } }` | every package of the channel, oldest first, `totalRecords`; each names its order (`saleOrderCode`) |
 | Only what changed | the same with `updatedSinceInMinutes` | `fromDate`, `dateRange` and `channel` are refused by this API |
+| Only the open ones | the same with `statuses: ['CREATED', 'READY_TO_SHIP']` | `status`, `statusCode` and `shippingPackageStatus` are refused |
 | Read one order | `oms/saleorder/get { code }` | the code is `NYK-<Nykaa order>-<n>-1`, e.g. `NYK-48309667-2295677-2-1`, not the `NYKF…` number Uniware shows |
 | Read its invoice | `invoice/details/get { shippingPackageCode }` | same shape as Myntra's; series `VAACS27091000NN`, then `101098942709100009` |
 
@@ -49,6 +50,7 @@ PROCESSING; it now falls back to searching channel by channel (SHOPIFY, CUSTOM, 
 - **Tally**: `Nykaa receivable (order control)` (Sundry Debtors) is in `tally_ledgers` as to be created (migration 056), so the
   Tally file creates it; its vouchers carry the sale invoice as the bill, like Myntra's.
 - **Stock audit** replays Nykaa orders too.
+- **Invoice, label and dispatch**: automatic, by its own job (`nykaa-fulfil`, next section).
 - **Myntra's own jobs leave Nykaa alone**: `myntra-returns` reads only Myntra rows and refuses a non-Myntra order; `myntra-fulfil`
   works on MYNTRAPPMP only.
 
@@ -56,12 +58,41 @@ Checked on the real orders (5 Dec 2026, read-only, run through the new rules loc
 by price; IGST, or CGST + SGST for the one to Uttar Pradesh), 2 cancelled before invoicing (left out); every sale voucher balances on
 the Nykaa receivable. Three were placed on 30 Nov (₹7,888): they are November sales for GSTR-1.
 
+## Fulfilment: invoiced, labelled and dispatched automatically (Analytics → Nykaa)
+
+Nykaa's orders are handled exactly as Myntra's (the owner's decision, 25 Dec 2026: automatic, the same as Myntra). The steps, the rules,
+the edge cases and how to go live are in `docs/myntra-fulfilment.md`. One piece of code does both, `_shared/fulfil-job.ts`; `nykaa-fulfil`
+and `myntra-fulfil` each run it on their own marketplace, so neither can touch the other's packages or stop the other:
+
+| | Myntra | Nykaa |
+|---|---|---|
+| Function | `myntra-fulfil` | `nykaa-fulfil` |
+| Table, one row per package | `myntra_fulfilments` (migration 037) | `nykaa_fulfilments` (migration 068, the same columns) |
+| Settings | `myntra_fulfil_mode`, `_limit`, `_from`, `_last_run` | `nykaa_fulfil_mode`, `_limit`, `_from`, `_last_run` |
+| Schedule | every 5 minutes | every 5 minutes, a minute after Myntra's |
+| How open orders are found | the order search | the package search (above), packages `CREATED` or `READY_TO_SHIP` |
+| The label file | the invoice page, then a 4 x 6 inch label page | the label alone, on a page of 1000 x 1417 points |
+
+The page is `MyntraSection.jsx` with `market="nykaa"`: the same boxes, lists, label PDF and pick list. Two things of Myntra's are not on it:
+the "Courier labels only" tick box (there is no invoice page to leave out: Unicommerce's channel settings are label type LABEL_ONLY,
+"Skip Invoice URL") and the returns panel (Nykaa's returns are not received by the ERP yet).
+
+**Labels.** Each label is put on a 4 x 6 inch page like Myntra's, so both print on the same paper with the same printer settings. Checked on a
+real label of each courier in use (Bluedart, Ekart, Delhivery Express and Surface, Shadowfax Express and Surface): the whole label is on
+the page, nothing cut off.
+
+**Seen on the live account (25 Dec 2026, read only).** About 15 orders a day. A package is `CREATED` with no courier; invoicing gives it the
+courier, the tracking number and the label link; closing a manifest makes it `DISPATCHED`. A manifest made by hand for Nykaa has the same shape as
+the ones the job makes for Myntra. That day's two open orders, run through the job in dry mode, came out as "would invoice".
+
+**Not proven until the first live order:** the two calls that change something (`createInvoiceAndAllocateShippingProvider` and
+`shippingManifest/createclose`) have only been made for Myntra's orders. Go live with a limit of 1, check that order in Unicommerce and on
+Nykaa's portal, then raise the limit.
+
 ## Not built yet (each needs real Nykaa data first)
 
 - **Returns received automatically** (as `myntra-returns` does for Myntra): needs Nykaa returns in Unicommerce to learn which tracking
   status means "back with us", and Nykaa's return policy.
-- **Invoice, label and dispatch automatically** (as `myntra-fulfil`): Nykaa penalises late shipping. Unicommerce channel settings:
-  label type LABEL_ONLY, "Skip Invoice URL".
 - **Settlement import + bank match**: needs a sample of Nykaa's payout report and the first payout in a bank statement (expected
   in January 2027). Then Nykaa's charges, TCS and TDS are booked per order like Myntra's, and its receivable
   closes. Bank bucket `Nykaa receivable (order control)` comes with it.

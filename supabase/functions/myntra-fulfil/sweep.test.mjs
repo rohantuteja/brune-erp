@@ -1,31 +1,40 @@
 // Run: node --test supabase/functions/myntra-fulfil/sweep.test.mjs
 //
-// The real myntra-fulfil job (index.ts) run against a fake database and a fake Unicommerce (sim.mjs) that answers the way the
-// live account did on 20-21 Oct 2026. Edge cases: orders arriving during a run, overlapping runs, timeouts that still did the
-// work, Myntra holding an order, a person acting at the same time, outages, limits, crashed runs.
+// The real myntra-fulfil and nykaa-fulfil jobs (their index.ts) run against a fake database and a fake Unicommerce (sim.mjs) that
+// answers the way the live account did on 20-21 Oct 2026 (Nykaa: 25 Dec 2026). Edge cases: orders arriving during a run, overlapping
+// runs, timeouts that still did the work, the marketplace holding an order, a person acting at the same time, outages, limits,
+// crashed runs. Every numbered scenario runs on both marketplaces: Nykaa's orders must be handled exactly as Myntra's are.
 
-import test, { mock, afterEach } from 'node:test';
+import nodeTest, { mock, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { FakeDb, FakeUc, loadJob } from './sim.mjs';
 
 const T0 = Date.parse('2026-10-21T10:00:00Z');
 const MIN = 60_000;
-const job = await loadJob();
+
+const MARKETS = [
+  { name: 'Myntra', job: await loadJob('myntra-fulfil'), table: 'myntra_fulfilments', settings: 'myntra_fulfil', channel: 'MYNTRAPPMP' },
+  { name: 'Nykaa', job: await loadJob('nykaa-fulfil'), table: 'nykaa_fulfilments', settings: 'nykaa_fulfil', channel: 'NYKAA_FASHION' },
+];
+let M;            // the marketplace the scenario is running on (tests in one file run one after the other)
+const test = (title, scenario) => { for (const m of MARKETS) nodeTest(`${m.name} ${title}`, async () => { M = m; await scenario(); }); };
 
 afterEach(() => mock.timers.reset());
 
 function world(settings = {}) {
   mock.timers.enable({ apis: ['Date'], now: T0 });
-  const db = new FakeDb({ myntra_fulfil_mode: 'live', myntra_fulfil_limit: 50, myntra_fulfil_from: '2026-10-19', ...settings });
-  const uc = new FakeUc();
+  const all = { mode: 'live', limit: 50, from: '2026-10-19', ...settings };
+  const db = new FakeDb(Object.fromEntries(Object.entries(all).map(([k, v]) => [`${M.settings}_${k}`, v])), M.table);
+  const uc = new FakeUc(M.channel);
   db.uc = uc;
   uc.clock = (ms) => mock.timers.setTime(Date.now() + ms);
+  const { job, name } = M;
   const sweep = () => job.sweep(db, { record: true });
   const at = (minutes) => mock.timers.setTime(T0 + minutes * MIN);
-  // an order placed `ageMin` minutes before T0 with one package per entry of `couriers`
+  // an order placed `ageMin` minutes before T0 with one package per entry of `couriers` (Nykaa names the courier only when it invoices)
   const order = (n, ageMin = 30, couriers = ['flipkartlogistics'], extra = {}) => uc.addOrder({
     code: `ord-${n}`, created: T0 - ageMin * MIN,
-    packages: couriers.map((c, i) => ({ code: `BRUN${n}${i ? `-${i}` : ''}`, provider: c, method: n % 2 ? 'Standard-COD' : 'Standard-Prepaid' })), ...extra,
+    packages: couriers.map((c, i) => ({ code: `BRUN${n}${i ? `-${i}` : ''}`, [name === 'Nykaa' ? 'courier' : 'provider']: c, method: n % 2 ? 'Standard-COD' : 'Standard-Prepaid' })), ...extra,
   });
   return { db, uc, sweep, at, order };
 }
@@ -48,7 +57,7 @@ test('1. orders that are open are invoiced and dispatched in one run, one manife
   assert.equal(w.uc.calls.length, calls + 1, 'only the order search');
 });
 
-test('2. Myntra holds an order: waits for the time it names, costs nothing meanwhile, then goes at once', async () => {
+test('2. the marketplace holds an order: waits for the time it names, costs nothing meanwhile, then goes at once', async () => {
   const w = world();
   w.order('010', 30, ['flipkartlogistics'], { eligibleAt: T0 + 3 * 60 * MIN });
   const out = await w.sweep();
@@ -91,12 +100,12 @@ test('4. a person invoices an order on the dashboard between runs: the job only 
   assert.equal(w.uc.invoiceCalls.BRUN030, undefined, 'no invoice call for a package that is already invoiced');
 });
 
-test('4b. the job held an order until Myntra allows it; when the time comes a person has already invoiced it: only the dispatch is left', async () => {
+test('4b. the job held an order until the marketplace allows it; when the time comes a person has already invoiced it: only the dispatch is left', async () => {
   const w = world();
   w.order('031', 30, ['flipkartlogistics'], { eligibleAt: T0 + 120 * MIN });
   await w.sweep();
   assert.equal(w.db.row('BRUN031').status, 'held');
-  w.uc.pkg('BRUN031').status = 'READY_TO_SHIP';        // the minute Myntra allows it, a person invoices it on the dashboard
+  w.uc.pkg('BRUN031').status = 'READY_TO_SHIP';        // the minute it is allowed, a person invoices it on the dashboard
   Object.assign(w.uc.pkg('BRUN031'), { shippingProvider: 'flipkartlogistics', invoiceCode: 'X', invoiceDisplayCode: 'X', trackingNumber: 'T', shippingLabelLink: 'https://labels.example/BRUN031.pdf' });
   w.at(121);
   await w.sweep();
@@ -146,7 +155,7 @@ test('6b. an order arrives between the search and the end of the run, and anothe
 });
 
 test('7. the per-run limit takes the oldest first and nothing is dropped across runs', async () => {
-  const w = world({ myntra_fulfil_limit: 2 });
+  const w = world({ limit: 2 });
   for (let i = 0; i < 5; i++) w.order(String(300 + i), 100 - i * 10);   // 300 is the oldest
   const r1 = await w.sweep();
   assert.deepEqual(r1.invoiced, ['BRUN300', 'BRUN301']);
@@ -284,8 +293,8 @@ test('14. one order that cannot be invoiced does not block the others, backs off
   assert.equal(w.uc.invoiceCalls.BRUN950, calls, 'an attention package is left alone');
 });
 
-test('15. orders before myntra_fulfil_from and orders that are not PROCESSING are ignored', async () => {
-  const w = world({ myntra_fulfil_from: '2026-10-21' });
+test('15. orders before the start date and orders that are not PROCESSING are ignored', async () => {
+  const w = world({ from: '2026-10-21' });
   w.uc.addOrder({ code: 'ord-old', created: Date.parse('2026-10-19T05:00:00Z'), packages: [{ code: 'BRUNOLD', provider: 'flipkartlogistics' }] });
   w.uc.addOrder({ code: 'ord-done', created: T0 - 30 * MIN, status: 'COMPLETE', packages: [{ code: 'BRUNDONE', provider: 'flipkartlogistics', status: 'DISPATCHED' }] });
   w.uc.addOrder({ code: 'ord-cx', created: T0 - 30 * MIN, status: 'CANCELLED', packages: [{ code: 'BRUNCX', provider: 'flipkartlogistics', status: 'CANCELLED' }] });
@@ -303,7 +312,7 @@ test('15b. an order older than the 5-day lookback is no longer searched', async 
 });
 
 test('16. dry mode reads only: nothing is written and nothing is changed in Unicommerce', async () => {
-  const w = world({ myntra_fulfil_mode: 'dry' });
+  const w = world({ mode: 'dry' });
   w.order('990'); w.uc.addOrder({ code: 'ord-rts', created: T0 - 10 * MIN, packages: [{ code: 'BRUNRTS', provider: 'flipkartlogistics', status: 'READY_TO_SHIP' }] });
   const out = await w.sweep();
   assert.equal(w.db.rows().length, 0);
@@ -328,4 +337,65 @@ test('18. a package with no courier is not dispatched blindly: it is flagged for
   assert.equal(w.db.row('BRUNNC').status, 'attention');
   assert.equal(out.dispatched.length, 0);
   assert.equal(w.uc.closeCalls.length, 0);
+});
+
+test('19. the schedule starts a run with its key; a wrong key is refused, and the key alone cannot switch the mode', async () => {
+  const w = world();
+  w.order('970');
+  globalThis.__db = w.db;
+  const post = (key, body) => M.job.handle(new Request('https://fn.example', { method: 'POST', headers: { 'x-cron-key': key }, body: JSON.stringify(body) }));
+  assert.equal((await post('wrong', {})).status, 401);
+  assert.equal((await post('cron-key', { action: 'set_mode', mode: 'dry' })).status, 403);
+  assert.equal(w.db.rows().length, 0);
+  const run = await post('cron-key', {});
+  assert.equal(run.status, 200);
+  assert.deepEqual((await run.json()).invoiced, ['BRUN970']);
+  assert.equal(w.db.row('BRUN970').status, 'dispatched');
+  const status = await (await post('cron-key', { action: 'status' })).json();
+  assert.deepEqual([status.mode, status.limit, status.counts, status.last_run.dispatched], ['live', 50, { dispatched: 1 }, 1]);
+});
+
+// ── The two side by side ──────────────────────────────────────────────────────────────────────────────────────────────────
+const [MYNTRA, NYKAA] = MARKETS;
+
+function both() {
+  mock.timers.enable({ apis: ['Date'], now: T0 });
+  const db = new FakeDb({ myntra_fulfil_mode: 'live', myntra_fulfil_limit: 50, myntra_fulfil_from: '2026-10-19', nykaa_fulfil_mode: 'live', nykaa_fulfil_limit: 50, nykaa_fulfil_from: '2026-10-19' });
+  const uc = new FakeUc();
+  db.uc = uc;
+  const add = (m, n) => uc.addOrder({ code: `${m.name}-${n}`, created: T0 - 30 * MIN, channel: m.channel, packages: [{ code: `BRUN${n}`, courier: 'Bluedart Express' }] });
+  return { db, uc, add, codes: (m) => db.tables[m.table].map(r => `${r.package_code} ${r.status}`).sort() };
+}
+
+nodeTest('both jobs at the same moment: each handles its own orders, in its own table, on its own channel', async () => {
+  const w = both();
+  w.add(MYNTRA, '1'); w.add(NYKAA, '2'); w.add(MYNTRA, '3'); w.add(NYKAA, '4');
+  await Promise.all([MYNTRA.job.sweep(w.db, { record: true }), NYKAA.job.sweep(w.db, { record: true })]);
+  assert.deepEqual(w.codes(MYNTRA), ['BRUN1 dispatched', 'BRUN3 dispatched']);
+  assert.deepEqual(w.codes(NYKAA), ['BRUN2 dispatched', 'BRUN4 dispatched']);
+  assert.deepEqual(w.uc.closeChannels.toSorted(), ['MYNTRAPPMP', 'NYKAA_FASHION']);
+});
+
+nodeTest("switching one off leaves the other running, and neither closes the other's open packages", async () => {
+  const w = both();
+  w.uc.failClose = 'Manifest service unavailable';
+  w.add(MYNTRA, '1'); w.add(NYKAA, '2');
+  await MYNTRA.job.sweep(w.db, { record: true }); await NYKAA.job.sweep(w.db, { record: true });
+  assert.deepEqual([w.codes(MYNTRA), w.codes(NYKAA)], [['BRUN1 invoiced'], ['BRUN2 invoiced']]);
+  w.uc.failClose = null;
+  w.db.tables.app_settings.find(x => x.key === 'nykaa_fulfil_mode').value = 'dry';
+  for (const o of w.uc.orders.values()) if (o.channel === NYKAA.channel) o.status = 'COMPLETE';     // Myntra's run would close this row if it saw it
+  mock.timers.setTime(T0 + 30 * MIN);
+  await MYNTRA.job.sweep(w.db, { record: true }); await NYKAA.job.sweep(w.db, { record: true });
+  assert.deepEqual([w.codes(MYNTRA), w.codes(NYKAA)], [['BRUN1 dispatched'], ['BRUN2 invoiced']]);
+});
+
+nodeTest("Nykaa's orders are found by their packages (the order search fails on them), however many are open", async () => {
+  const w = both();
+  for (let i = 0; i < 230; i++) w.add(NYKAA, String(1000 + i));
+  const out = await NYKAA.job.sweep(w.db, { record: true });
+  assert.equal(out.orders, 230);
+  assert.equal(out.invoiced.length, 50, 'the per-run limit');
+  assert.ok(!w.uc.calls.includes('/services/rest/v1/oms/saleOrder/search'));
+  assert.equal(w.uc.calls.filter(c => c === '/services/rest/v1/oms/shippingPackage/search').length, 2, 'two pages of 200');
 });

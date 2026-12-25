@@ -6,7 +6,7 @@ Myntra scores a seller on how fast an order is marked dispatched in Unicommerce,
 2. **Dispatch.** `shippingManifest/createclose` for every `READY_TO_SHIP` package (invoiced just now, or by a person on the dashboard): one manifest per courier, prepaid and COD together. The package becomes `DISPATCHED` and the order `COMPLETE`.
 3. **Labels.** The invoiced labels are listed on Analytics → Myntra until a person marks them printed. "Get one PDF" merges every unprinted label into one file, by default only the courier labels: Unicommerce's file is the invoice (an A4 page) then the label (a 4x6 inch page), and the invoice pages are left out unless the box is unticked.
 
-Function `myntra-fulfil`, rules in `supabase/functions/_shared/myntra-fulfil.ts` (tested), page `src/pages/MyntraSection.jsx`, table `myntra_fulfilments` (migration 037). Every Unicommerce call goes through `public.uc_post`.
+Function `myntra-fulfil`, its code in `supabase/functions/_shared/fulfil-job.ts` (shared with `nykaa-fulfil`, which does the same for Nykaa's orders: `docs/nykaa-fashion.md`), rules in `supabase/functions/_shared/myntra-fulfil.ts` (tested), page `src/pages/MyntraSection.jsx`, table `myntra_fulfilments` (migration 037). Every Unicommerce call goes through `public.uc_post`.
 
 ## What was verified on live orders (20–21 Oct 2026)
 
@@ -30,7 +30,7 @@ Dry mode is the default (`app_settings.myntra_fulfil_mode = "dry"`): the job rea
 
 ## Edge cases (simulated: `node --test supabase/functions/myntra-fulfil/sweep.test.mjs`)
 
-The real job code runs against a fake database and a fake Unicommerce (`sim.mjs`) that answer as the live account did. 24 scenarios, all passing:
+The real job code runs against a fake database and a fake Unicommerce (`sim.mjs`) that answer as the live account did. 25 scenarios, each run on Myntra's job and on Nykaa's, and three with the two side by side, all passing:
 
 - **An order arrives while a run is in progress** (during the invoice step, or during dispatch): not lost, picked up by the next run (5 minutes). The run only works on the orders it found at its start.
 - **Two runs at the same moment** (cron plus a manual sweep): every package is invoiced once and dispatched once; no package on two manifests. A package belongs to one run: the first to insert its row (or take a claim older than 10 minutes) wins.

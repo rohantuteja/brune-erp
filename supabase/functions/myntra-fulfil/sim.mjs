@@ -1,5 +1,5 @@
-// A fake Supabase (just the calls myntra-fulfil makes) and a fake Unicommerce with the answers seen on the live account,
-// so sweep.test.mjs can run the real job code against them. Test support only: nothing here ships.
+// A fake Supabase (just the calls myntra-fulfil and nykaa-fulfil make) and a fake Unicommerce with the answers seen on the live
+// account, so sweep.test.mjs can run the real job code against them. Test support only: nothing here ships.
 
 import { build } from 'esbuild';
 import fs from 'node:fs';
@@ -7,20 +7,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FUNCTIONS = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 // ── Load the real index.ts with its Deno URL imports replaced by stubs ────────────────────────
 const STUBS = {
-  'https://deno.land/std@0.177.0/http/server.ts': 'export function serve() {}',
+  'https://deno.land/std@0.177.0/http/server.ts': 'export function serve(handler) { globalThis.__served = handler; }',
   'https://deno.land/std@0.177.0/encoding/base64.ts': "export const encode = (b) => Buffer.from(b).toString('base64'); export const decode = (s) => new Uint8Array(Buffer.from(s, 'base64'));",
-  'https://esm.sh/@supabase/supabase-js@2': 'export function createClient() { throw new Error("not in tests"); }',
+  'https://esm.sh/@supabase/supabase-js@2': 'export function createClient() { return globalThis.__db; }',
   'https://esm.sh/pdf-lib@1.17.1': 'export const PDFDocument = {}; export const StandardFonts = {}; export const rgb = () => ({});',
 };
 
-export async function loadJob() {
+// The function's module, and the request handler it serves.
+export async function loadJob(fn = 'myntra-fulfil') {
   globalThis.Deno = { env: { get: () => undefined } };
   const out = await build({
-    entryPoints: [path.join(HERE, 'index.ts')], bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
+    entryPoints: [path.join(FUNCTIONS, fn, 'index.ts')], bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
     plugins: [{
       name: 'deno-url-stubs',
       setup(b) {
@@ -29,13 +30,14 @@ export async function loadJob() {
       },
     }],
   });
-  const file = path.join(os.tmpdir(), `myntra-job-${process.pid}-${Date.now()}.mjs`);
+  const file = path.join(os.tmpdir(), `${fn}-${process.pid}-${Date.now()}.mjs`);
   fs.writeFileSync(file, out.outputFiles[0].text);
-  return await import(pathToFileURL(file).href);
+  const job = await import(pathToFileURL(file).href);
+  return { sweep: job.sweep, handle: globalThis.__served };
 }
 
 // ── Fake database ─────────────────────────────────────────────────────────────────────────────
-const PK = { myntra_fulfilments: 'package_code', app_settings: 'key' };
+const PK = { myntra_fulfilments: 'package_code', nykaa_fulfilments: 'package_code', app_settings: 'key' };
 
 function match(row, f) {
   const v = row[f.col];
@@ -59,13 +61,14 @@ function parseOr(str) {
 const lt = (row, f) => row[f.col] !== null && row[f.col] !== undefined && String(row[f.col]) < String(f.val);
 
 export class FakeDb {
-  constructor(settings = {}) {
-    this.tables = { myntra_fulfilments: [], app_settings: [], unicommerce_token: [{ id: true, access_token: 'tok', refresh_token: 'r', expires_at: '2999-01-01T00:00:00Z' }] };
+  constructor(settings = {}, table = 'myntra_fulfilments') {
+    this.table = table;                 // the one rows() and row() read
+    this.tables = { myntra_fulfilments: [], nykaa_fulfilments: [], app_settings: [], private_secrets: [{ key: 'erp_stock_cron_key', value: 'cron-key' }], unicommerce_token: [{ id: true, access_token: 'tok', refresh_token: 'r', expires_at: '2999-01-01T00:00:00Z' }] };
     for (const [key, value] of Object.entries(settings)) this.tables.app_settings.push({ key, value });
     this.uc = null;
     this.writes = 0;
   }
-  rows() { return this.tables.myntra_fulfilments; }
+  rows() { return this.tables[this.table]; }
   row(code) { return this.rows().find(r => r.package_code === code); }
   from(table) { return new Query(this, table); }
   async rpc(name, args) {
@@ -136,12 +139,14 @@ class Query {
 const tick = () => new Promise(r => setImmediate(r));
 
 export class FakeUc {
-  constructor() {
+  constructor(channel = 'MYNTRAPPMP') {
+    this.channel = channel;             // the channel of an order added without one
     this.orders = new Map();
     this.counters = { invoice: 100, manifest: 40, tracking: 5000 };
     this.calls = [];                    // every path called, in order
     this.invoiceCalls = {};             // package → times the invoice call was made
     this.closeCalls = [];               // packages of each createclose call
+    this.closeChannels = [];            // ...and the channel each named
     this.hooks = {};                    // test hooks
     this.timeoutInvoice = new Set();    // do the invoice, then the call "times out"
     this.timeoutClose = false;          // do the createclose, then the call "times out"
@@ -151,8 +156,10 @@ export class FakeUc {
     this.slow = 0;                      // ms of (fake) clock each call takes
     this.clock = null;
   }
-  addOrder({ code, created, packages, status = 'PROCESSING', eligibleAt = 0 }) {
-    this.orders.set(code, { code, status, created, eligibleAt, packages: packages.map(p => ({
+  // A Nykaa package has no courier until it is invoiced: `courier` is the one Nykaa then gives it.
+  addOrder({ code, created, packages, status = 'PROCESSING', eligibleAt = 0, channel = this.channel }) {
+    this.orders.set(code, { code, status, created, eligibleAt, channel, packages: packages.map(p => ({
+      courier: p.courier ?? null,
       code: p.code, status: p.status ?? 'CREATED', shippingProvider: p.provider ?? null, shippingMethod: p.method ?? 'Standard-Prepaid',
       trackingNumber: null, invoiceCode: null, invoiceDisplayCode: null, shippingLabelLink: null, shippingManifestCode: null, ...(p.extra ?? {}),
     })) });
@@ -170,16 +177,25 @@ export class FakeUc {
     const err = (description, message) => ({ status: 200, content: JSON.stringify({ successful: false, errors: [{ description, message }] }) });
     switch (pathName) {
       case '/services/rest/v1/oms/saleOrder/search': {
-        const els = [...this.orders.values()].filter(o => o.created >= Date.parse(body.fromDate) && o.created <= Date.parse(body.toDate))
-          .map(o => ({ code: o.code, status: o.status, created: o.created, channel: 'MYNTRAPPMP' }));
+        const found = [...this.orders.values()].filter(o => o.channel === body.channel && o.created >= Date.parse(body.fromDate) && o.created <= Date.parse(body.toDate));
+        if (found.some(o => o.channel === 'NYKAA_FASHION')) return err('[Vault] Internal Server Error', 'INTERNAL_ERROR');   // as it does (5 Dec 2026)
+        const els = found.map(o => ({ code: o.code, status: o.status, created: o.created, channel: o.channel }));
         const out = ok({ elements: els });
         if (this.hooks.afterSearch) this.hooks.afterSearch(this);
         return out;
       }
+      case '/services/rest/v1/oms/shippingPackage/search': {
+        if (body.status || body.statusCode || body.channel) return { status: 400, content: '{}' };
+        const els = [...this.orders.values()].filter(o => o.channel === body.channelCode).flatMap(o => o.packages
+          .filter(p => !body.statuses || body.statuses.includes(p.status))
+          .map(p => ({ code: p.code, saleOrderCode: o.code, status: p.status, created: o.created, updated: o.created, channel: o.channel, shippingProvider: p.shippingProvider, shippingMethod: p.shippingMethod })));
+        const { displayStart, displayLength } = body.searchOptions;
+        return ok({ totalRecords: els.length, elements: els.slice(displayStart, displayStart + displayLength) });
+      }
       case '/services/rest/v1/oms/saleorder/get': {
         const o = this.orders.get(body.code);
         if (!o) return err('Invalid sale order code', 'INVALID_SALE_ORDER_CODE');
-        return ok({ saleOrderDTO: { code: o.code, status: o.status, shippingPackages: o.packages.map(p => ({ ...p })) } });
+        return ok({ saleOrderDTO: { code: o.code, status: o.status, shippingPackages: o.packages.map(({ courier: _later, ...p }) => ({ ...p })) } });
       }
       case '/services/rest/v1/oms/shippingPackage/createInvoiceAndAllocateShippingProvider': {
         const code = body.shippingPackageCode;
@@ -194,23 +210,24 @@ export class FakeUc {
           const d = new Date(o.eligibleAt + 5.5 * 3600e3);
           const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']; const mons = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
           const p2 = (n) => String(n).padStart(2, '0');
-          return err(`MYNTRAPPMP unable to mark items ReadyToDispatch : This order is not yet eligible for processing by seller, please try after ${days[d.getUTCDay()]} ${mons[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} IST ${d.getUTCFullYear()} `, 'SCRIPT_EXECUTION_FAILED');
+          return err(`${o.channel} unable to mark items ReadyToDispatch : This order is not yet eligible for processing by seller, please try after ${days[d.getUTCDay()]} ${mons[d.getUTCMonth()]} ${d.getUTCDate()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} IST ${d.getUTCFullYear()} `, 'SCRIPT_EXECUTION_FAILED');
         }
         const n = ++this.counters.invoice;
-        p.status = 'READY_TO_SHIP'; p.shippingProvider = p.shippingProvider ?? 'flipkartlogistics';
+        p.status = 'READY_TO_SHIP'; p.shippingProvider = p.shippingProvider ?? p.courier ?? 'flipkartlogistics';
         p.invoiceCode = `MYNTRAPPMP-I0927RE${String(n).padStart(9, '0')}`; p.invoiceDisplayCode = `I0927RE${String(n).padStart(9, '0')}`;
         p.trackingNumber = `MYS${++this.counters.tracking}`; p.shippingLabelLink = `https://labels.example/${code}_InvoiceLabelConcat.pdf`;
         if (this.timeoutInvoice.has(code)) throw new Error('Unicommerce call failed: canceling statement due to statement timeout');
         return ok({ invoiceCode: p.invoiceCode, invoiceDisplayCode: p.invoiceDisplayCode, trackingNumber: p.trackingNumber, shippingProviderCode: p.shippingProvider, shippingLabelLink: p.shippingLabelLink });
       }
       case '/services/rest/v1/oms/shippingManifest/createclose': {
-        this.closeCalls.push([...body.shippingPackageCodes]);
+        this.closeCalls.push([...body.shippingPackageCodes]); this.closeChannels.push(body.channel);
         if (this.hooks.beforeClose) await this.hooks.beforeClose(this, body);
         if (this.failClose) return err(this.failClose, 'INVALID_STATE');
         for (const c of body.shippingPackageCodes) {
           const p = this.pkg(c);
           if (!p || p.status !== 'READY_TO_SHIP') return err(`Shipping package ${c} is not READY_TO_SHIP`, 'INVALID_STATE');
           if (p.shippingProvider !== body.shippingProviderCode) return err(`Shipping package ${c} has another courier`, 'INVALID_STATE');
+          if (this.orderOf(c).channel !== body.channel) return err(`Shipping package ${c} belongs to another channel`, 'INVALID_STATE');
         }
         const m = `SM${String(++this.counters.manifest).padStart(4, '0')}`;
         for (const c of body.shippingPackageCodes) { const p = this.pkg(c); p.status = 'DISPATCHED'; p.shippingManifestCode = m; }
