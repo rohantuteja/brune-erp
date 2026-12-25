@@ -24,6 +24,15 @@ export const MAX_ATTEMPTS = 5;
 export const CLAIM_STALE_MS = 10 * 60_000;
 
 export type ReturnKind = 'rto' | 'customer';
+
+/**
+ * Where a marketplace says a returned parcel is, and what means "back with us". Myntra writes it in the return's trackingStatus.
+ * Nykaa leaves that at *_STATUS_NOT_DEFINED and writes the courier's position in providerStatus (seen on all 36 of its open returns,
+ * 25 Dec 2026).
+ */
+export type ReturnRules = { name: string; field: 'trackingStatus' | 'providerStatus'; back: Record<ReturnKind, string> };
+export const MYNTRA_RULES: ReturnRules = { name: 'Myntra', field: 'trackingStatus', back: { rto: 'RTO_DELIVERED_TO_SELLER', customer: 'CIR_DELIVERED_TO_SELLER' } };
+export const NYKAA_RULES: ReturnRules = { name: 'Nykaa', field: 'providerStatus', back: { rto: 'COURIER_RETURN-RTO-DELIVERED', customer: 'CUSTOMER_RETURN-DELIVERED' } };
 export type ReturnItem = { code: string; sku: string; status: string };
 export type OpenReturn = {
   code: string;
@@ -55,7 +64,8 @@ export function isReceivedReturn(r: any): boolean {
 }
 
 /** Sort an order's returns (`saleOrderDTO` from oms/saleorder/get) into received, to receive now, waiting and needs a person. */
-export function readReturns(so: any): Reading {
+export function readReturns(so: any, rules: ReturnRules = MYNTRA_RULES): Reading {
+  const back = new Set([rules.back.rto, rules.back.customer]);
   const out: Reading = { receive: [], waiting: [], attention: [], receivedCodes: [], received: 0 };
   const items: any[] = so?.saleOrderItems ?? [];
   const itemByCode = new Map(items.map(i => [String(i.code), i]));
@@ -70,7 +80,7 @@ export function readReturns(so: any): Reading {
     const ret: OpenReturn = {
       code, kind,
       ucStatus: String(r?.statusCode ?? ''),
-      tracking: String(r?.trackingStatus ?? ''),
+      tracking: String(r?.[rules.field] ?? ''),
       awb: r?.trackingNumber ? String(r.trackingNumber) : null,
       courier: r?.shippingProvider ? String(r.shippingProvider) : null,
       items: (r?.returnItems ?? []).map((ri: any) => {
@@ -79,10 +89,10 @@ export function readReturns(so: any): Reading {
       }),
     };
 
-    if (!BACK_STATUSES.has(ret.tracking)) { out.waiting.push(ret); continue; }
+    if (!back.has(ret.tracking)) { out.waiting.push(ret); continue; }
 
     // It is back. Receive it only when everything about it is as expected; otherwise a person looks.
-    const why = problem(ret, itemByCode, claimed);
+    const why = problem(ret, itemByCode, claimed, rules);
     if (why) { out.attention.push({ code, reason: why, ret }); continue; }
     ret.items.forEach(i => claimed.add(i.code));
     out.receive.push(ret);
@@ -90,11 +100,11 @@ export function readReturns(so: any): Reading {
   return out;
 }
 
-function problem(ret: OpenReturn, itemByCode: Map<string, any>, claimed: Set<string>): string | null {
+function problem(ret: OpenReturn, itemByCode: Map<string, any>, claimed: Set<string>, rules: ReturnRules): string | null {
   if (!ret.code) return 'the return has no code';
   if (!OPEN_RETURN_STATUSES.has(ret.ucStatus)) return `Unicommerce shows the return as ${ret.ucStatus || 'unknown'}, which is not one this job receives`;
   // RTO_* belongs to a Courier Returned return and CIR_* to a Customer Returned one: a mix-up means Myntra's data is odd.
-  const wanted = ret.kind === 'rto' ? 'RTO_DELIVERED_TO_SELLER' : 'CIR_DELIVERED_TO_SELLER';
+  const wanted = rules.back[ret.kind];
   if (ret.tracking !== wanted) return `a ${ret.kind === 'rto' ? 'Courier Returned' : 'Customer Returned'} return with tracking ${ret.tracking}`;
   if (!ret.items.length) return 'the return lists no items';
   for (const i of ret.items) {
@@ -106,8 +116,8 @@ function problem(ret: OpenReturn, itemByCode: Map<string, any>, claimed: Set<str
 }
 
 /** What Unicommerce shows in the stock-movement note, 100 characters at most (the receive call cuts it there). */
-export function remarksFor(ret: OpenReturn): string {
-  return `Auto: Myntra ${ret.kind === 'rto' ? 'RTO' : 'return'} ${ret.code} delivered to seller${ret.awb ? ` ${ret.awb}` : ''}`.slice(0, 100);
+export function remarksFor(ret: OpenReturn, rules: ReturnRules = MYNTRA_RULES): string {
+  return `Auto: ${rules.name} ${ret.kind === 'rto' ? 'RTO' : 'return'} ${ret.code} delivered to seller${ret.awb ? ` ${ret.awb}` : ''}`.slice(0, 100);
 }
 
 /** After the receive call: did Unicommerce really take this return? Read from a fresh copy of the order. */

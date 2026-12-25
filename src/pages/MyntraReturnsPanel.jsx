@@ -1,24 +1,28 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { callFunction } from '../lib/edgeCall';
-import { useUrlParams } from '../components/AnalyticsKit';
+import { Pagination, useUrlParams } from '../components/AnalyticsKit';
+import { clampPage, pageSizeOf } from '../lib/analyticsKit';
 import {
   OPEN_FILTERS, ageDays, ageLabel, ageTone, defaultView, filterOpen, ledgerByOrder, openCounts, parseFilter, pieceCount, sortOpen,
   splitAttention, trackingText,
 } from '../lib/myntraReturnsView';
 import { RefreshCw, Play, AlertCircle, X, PackageCheck, Info } from 'lucide-react';
 
-// Analytics → Myntra → Returns (admin only). When Myntra's tracking says a returned parcel (an RTO or a customer return) has been
+// Analytics → Myntra → Returns, and the same on Analytics → Nykaa with market="nykaa" (admin only). When Myntra's tracking says a returned parcel (an RTO or a customer return) has been
 // delivered back to us, the myntra-returns function receives it in Unicommerce as good stock, so the piece is back in sellable
 // stock and Unicommerce issues its return invoice (credit note), which the accounting ledger reads. This panel shows what it did,
 // which returns are still on their way, and is where the odd case (a wrong or damaged piece) is found and fixed by hand.
 // The four boxes are views: Received by the job, Needs a person, Failed, and Pieces with a return open (the list of returns still
 // on their way, kept by the function in myntra_open_returns). Rules and design: docs/myntra-returns.md.
 
-const callReturns = (body) => callFunction('myntra-returns', body);
+const MARKETS = {
+  myntra: { name: 'Myntra', fn: 'myntra-returns', log: 'myntra_returns', open: 'myntra_open_returns' },
+  nykaa: { name: 'Nykaa', fn: 'nykaa-returns', log: 'nykaa_returns', open: 'nykaa_open_returns' },
+};
 
-// URL params: which view is open and, for the open list, which filter. '' means "not chosen", so the default view applies.
-const URL_DEFAULTS = { rview: '', rfilter: 'all' };
+// URL params: which view is open, for the open list which filter, and the page of the list shown (as the labels list above it pages). '' means "not chosen", so the default view applies.
+const URL_DEFAULTS = { rview: '', rfilter: 'all', rpage: '1', rsize: '25' };
 
 const KIND = { rto: 'RTO', customer: 'Customer return' };
 const STATUS_TEXT = {
@@ -38,6 +42,9 @@ const TRACKING_TEXT = {
   CIR_COURIER_ASSIGNED: 'Customer return: pickup arranged',
   RTO_INITIATED: 'RTO: on its way back',
   STATUS_NOT_DEFINED: 'No tracking status yet',
+  'CUSTOMER_RETURN-INTRANSIT': 'Customer return: on its way back',
+  'CUSTOMER_RETURN-OUTFORDELIVERY': 'Customer return: out for delivery to us',
+  'COURIER_RETURN-RTO-INTRANSIT': 'RTO: on its way back',
 };
 const AGE_STYLE = { red: 'text-red-700 font-semibold', amber: 'text-amber-800 font-medium', normal: 'text-stone-900', unknown: 'text-stone-400' };
 
@@ -97,8 +104,10 @@ function AttentionList({ title, rows, empty, busy, onRetry, onResolve }) {
 }
 
 // What the job has received, newest first.
-function ReceivedTable({ rows, loading, shown, onMore }) {
+function ReceivedTable({ rows, loading, pageRaw, sizeRaw, onPage, onPageSize }) {
   if (!rows.length) return <div className="text-xs text-stone-500 py-3">{loading ? 'Loading…' : 'Nothing has been received by the job yet.'}</div>;
+  const size = pageSizeOf(sizeRaw);
+  const page = clampPage(Number(pageRaw) || 1, rows.length, size);
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-xs">
@@ -114,7 +123,7 @@ function ReceivedTable({ rows, loading, shown, onMore }) {
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, shown).map(r => (
+          {rows.slice((page - 1) * size, page * size).map(r => (
             <tr key={r.return_code} className="border-b border-stone-100 last:border-0 align-top">
               <td className="px-3 py-2 font-medium text-stone-900">{r.return_code}</td>
               <td className="px-3 py-2">{KIND[r.kind] ?? r.kind}</td>
@@ -127,24 +136,24 @@ function ReceivedTable({ rows, loading, shown, onMore }) {
           ))}
         </tbody>
       </table>
-      {rows.length > shown && (
-        <div className="pt-2"><button type="button" onClick={onMore} className="h-7 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500">Show more ({rows.length - shown} left)</button></div>
-      )}
+      <Pagination page={page} pageSize={size} total={rows.length} onPage={onPage} onPageSize={onPageSize} noun="returns" />
     </div>
   );
 }
 
 // The returns still on their way, oldest first: the ones to ask Myntra about come first.
-function OpenReturnsList({ rows, ledger, error, loading, openPieces, filter, onFilter, shown, onMore }) {
+function OpenReturnsList({ name, rows, ledger, error, loading, openPieces, filter, onFilter, pageRaw, sizeRaw, onPage, onPageSize }) {
   const nowMs = Date.now();
   const counts = openCounts(rows, nowMs);
   const list = sortOpen(filterOpen(rows, filter, nowMs));
   const newest = rows.reduce((m, r) => (r.seen_at && r.seen_at > m ? r.seen_at : m), '');
   const pieces = pieceCount(rows);
+  const size = pageSizeOf(sizeRaw);
+  const page = clampPage(Number(pageRaw) || 1, list.length, size);
 
-  if (error) return <div className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">The list of returns on their way could not be read ({error}). Try Reload; the returns run fills the list in every 30 minutes.</div>;
+  if (error) return <div className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">The list of returns on their way could not be read ({error}). Try Reload; the returns run fills the list in every 2 hours.</div>;
   if (!rows.length) {
-    return <div className="text-xs text-stone-500 py-3">{loading ? 'Loading…' : openPieces ? `${openPieces} pieces have a return open. The list fills in at the next returns run (every hour); reload then.` : 'No Myntra return is on its way.'}</div>;
+    return <div className="text-xs text-stone-500 py-3">{loading ? 'Loading…' : openPieces ? `${openPieces} pieces have a return open. The list fills in at the next returns run (every 2 hours); reload then.` : `No ${name} return is on its way.`}</div>;
   }
   return (
     <div className="space-y-2">
@@ -173,13 +182,13 @@ function OpenReturnsList({ rows, ledger, error, loading, openPieces, filter, onF
                 <th className="px-3 py-2 font-medium">Type</th>
                 <th className="px-3 py-2 font-medium">Pieces</th>
                 <th className="px-3 py-2 font-medium">Where it is</th>
-                <th className="px-3 py-2 font-medium" title="Days since Myntra opened the return">Out for</th>
+                <th className="px-3 py-2 font-medium" title={`Days since ${name} opened the return`}>Out for</th>
                 <th className="px-3 py-2 font-medium">Parcel</th>
                 <th className="px-3 py-2 font-medium text-right" title="What the ledger still shows as owed on the order">Open amount</th>
               </tr>
             </thead>
             <tbody>
-              {list.slice(0, shown).map(r => {
+              {list.slice((page - 1) * size, page * size).map(r => {
                 const l = ledger.get(String(r.order_code));
                 const days = ageDays(r.opened_at, nowMs);
                 return (
@@ -190,7 +199,7 @@ function OpenReturnsList({ rows, ledger, error, loading, openPieces, filter, onF
                       {r.reason && <div className="text-[11px] text-stone-500 max-w-[16rem]">{r.reason}</div>}
                     </td>
                     <td className="px-3 py-2">{(r.skus ?? []).join(', ')}</td>
-                    <td className="px-3 py-2">{trackingText(r.tracking_status)}</td>
+                    <td className="px-3 py-2">{trackingText(r.tracking_status, name)}</td>
                     <td className="px-3 py-2 whitespace-nowrap">
                       <div className={AGE_STYLE[ageTone(days)]}>{ageLabel(days)}</div>
                       {r.opened_at && <div className="text-[11px] text-stone-500">since {fmtDay(r.opened_at)}</div>}
@@ -202,24 +211,21 @@ function OpenReturnsList({ rows, ledger, error, loading, openPieces, filter, onF
               })}
             </tbody>
           </table>
-          {list.length > shown && (
-            <div className="pt-2"><button type="button" onClick={onMore} className="h-7 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500">Show more ({list.length - shown} left)</button></div>
-          )}
+          <Pagination page={page} pageSize={size} total={list.length} onPage={onPage} onPageSize={onPageSize} noun="returns" />
         </div>
       )}
     </div>
   );
 }
 
-export default function MyntraReturnsPanel() {
-  const [p, setP] = useUrlParams(URL_DEFAULTS);
+export default function MyntraReturnsPanel({ market = 'myntra' }) {
+  const m = MARKETS[market];
+  const [p, setP] = useUrlParams(URL_DEFAULTS, 'rpage');
   const [status, setStatus] = useState(null);
   const [rows, setRows] = useState([]);
   const [openRows, setOpenRows] = useState([]);
   const [openError, setOpenError] = useState('');
   const [ledger, setLedger] = useState(() => new Map());
-  const [shown, setShown] = useState(25);
-  const [openShown, setOpenShown] = useState(50);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -230,9 +236,9 @@ export default function MyntraReturnsPanel() {
   const load = useCallback(async () => {
     setError('');
     const [{ data, error: err }, st, open] = await Promise.all([
-      supabase.from('myntra_returns').select('*').in('status', ['received', 'resolved']).order('updated_at', { ascending: false }).limit(200),
-      callReturns({ action: 'status' }).catch(() => null),
-      supabase.from('myntra_open_returns').select('*').limit(1000),
+      supabase.from(m.log).select('*').in('status', ['received', 'resolved']).order('updated_at', { ascending: false }).limit(1000),
+      callFunction(m.fn, { action: 'status' }).catch(() => null),
+      supabase.from(m.open).select('*').limit(1000),
     ]);
     if (err) setError(err.message); else setRows(data ?? []);
     if (st?.ok) setStatus(st.json);
@@ -243,17 +249,17 @@ export default function MyntraReturnsPanel() {
     const codes = [...new Set((open.data ?? []).map(r => r.order_code))];
     const found = [];
     for (let i = 0; i < codes.length; i += 50) {
-      const { data: l } = await supabase.from('ledger_orders').select('order_name, channel_ref, net').eq('channel', 'myntra').in('channel_ref', codes.slice(i, i + 50));
+      const { data: l } = await supabase.from('ledger_orders').select('order_name, channel_ref, net').eq('channel', market).in('channel_ref', codes.slice(i, i + 50));
       found.push(...(l ?? []));
     }
     setLedger(ledgerByOrder(found));
-  }, []);
+  }, [m, market]);
   useEffect(() => { load(); }, [load]);
 
   const run = async (label, body, after) => {
     setBusy(label); setError('');
     try {
-      const { ok, json } = await callReturns(body);
+      const { ok, json } = await callFunction(m.fn, body);
       if (!ok) throw new Error(json.error || 'The request failed');
       after?.(json);
     } catch (e) { setError(e.message); } finally { setBusy(''); }
@@ -266,6 +272,7 @@ export default function MyntraReturnsPanel() {
   const failedCount = counts.failed ?? 0;
   const view = defaultView(p.rview, { person: personCount, failed: failedCount });
   const pick = (v) => setP({ rview: v });
+  const paging = { pageRaw: p.rpage, sizeRaw: p.rsize, onPage: (n) => setP({ rpage: String(n) }), onPageSize: (n) => setP({ rsize: String(n) }) };
   const onRetry = (code) => run(`retry-${code}`, { action: 'retry', return_code: code }, (j) => { setStatus(j); });
   const onResolve = (code) => run(`resolve-${code}`, { action: 'resolve', return_code: code }, (j) => { setStatus(j); load(); });
 
@@ -273,9 +280,9 @@ export default function MyntraReturnsPanel() {
     <div className="bg-white rounded-lg border border-stone-200 p-3 sm:p-4 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <PackageCheck className="w-4 h-4 text-stone-500" />
-        <h3 className="text-sm font-semibold text-stone-900">Myntra returns</h3>
+        <h3 className="text-sm font-semibold text-stone-900">{m.name} returns</h3>
         <span className="text-[11px] text-stone-500 inline-flex items-center gap-1">
-          <Info className="w-3 h-3" />Received in Unicommerce as good stock once Myntra says the parcel is back with us; Unicommerce then issues the credit note
+          <Info className="w-3 h-3" />Received in Unicommerce as good stock once {m.name} says the parcel is back with us; Unicommerce then issues the credit note
         </span>
         <button type="button" onClick={() => { setLoading(true); load(); }} className="ml-auto h-8 px-2.5 text-xs rounded-md border border-stone-300 bg-white hover:border-stone-500 inline-flex items-center gap-1">
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />Reload
@@ -323,7 +330,7 @@ export default function MyntraReturnsPanel() {
         {plan && (
           <div className="mt-2 bg-white/70 rounded border border-stone-200 px-2.5 py-2 text-stone-800 space-y-0.5">
             <div className="flex items-center gap-1 font-medium">Dry check <button type="button" onClick={() => setPlan(null)} aria-label="Close" className="ml-auto p-0.5 hover:bg-stone-100 rounded"><X className="w-3 h-3" /></button></div>
-            <div>{plan.open_orders} Myntra order{plan.open_orders === 1 ? '' : 's'} with a return open; {plan.looked_at} read from Unicommerce.</div>
+            <div>{plan.open_orders} {m.name} order{plan.open_orders === 1 ? '' : 's'} with a return open; {plan.looked_at} read from Unicommerce.</div>
             <div>
               Would receive now: <b>{plan.would_receive.length}</b>
               {plan.would_receive.length > 0 && <> ({plan.would_receive.filter(w => w.kind === 'rto').length} RTO, {plan.would_receive.filter(w => w.kind === 'customer').length} customer return)</>}
@@ -345,12 +352,12 @@ export default function MyntraReturnsPanel() {
         <StatTile label="Pieces with a return open" value={status?.open_pieces ?? '…'} valueClass="text-stone-900" active={view === 'open'} onClick={() => pick('open')} />
       </div>
 
-      {view === 'received' && <ReceivedTable rows={rows} loading={loading} shown={shown} onMore={() => setShown(s => s + 50)} />}
+      {view === 'received' && <ReceivedTable rows={rows} loading={loading} {...paging} />}
       {view === 'person' && <AttentionList title="Needs a person" rows={attn.person} empty="Nothing needs a person right now." busy={busy} onRetry={onRetry} onResolve={onResolve} />}
       {view === 'failed' && <AttentionList title="Failed, will retry" rows={attn.failed} empty="Nothing has failed. A refused receive is tried again by itself after 30 minutes, 2 hours, 6 hours and 24 hours." busy={busy} onRetry={onRetry} onResolve={onResolve} />}
       {view === 'open' && (
-        <OpenReturnsList rows={openRows} ledger={ledger} error={openError} loading={loading} openPieces={status?.open_pieces ?? null}
-          filter={parseFilter(p.rfilter)} onFilter={(f) => { setP({ rfilter: f }); setOpenShown(50); }} shown={openShown} onMore={() => setOpenShown(s => s + 50)} />
+        <OpenReturnsList name={m.name} rows={openRows} ledger={ledger} error={openError} loading={loading} openPieces={status?.open_pieces ?? null}
+          filter={parseFilter(p.rfilter)} onFilter={(f) => setP({ rfilter: f })} {...paging} />
       )}
 
       <div className="text-[11px] text-stone-500">
