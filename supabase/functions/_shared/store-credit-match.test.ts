@@ -31,11 +31,16 @@ test('the rules', () => {
   assert.deepEqual([decide(group(1449), [order('1', 1548, { returned: true, qty: 2 })], start).kind, decide(group(1449), [order('1', 1548, { returned: true, qty: 2 })], start).qty], ['credit_note', 2]);
   assert.equal(decide(group(1630), [order('33237', 1530, { day: '2026-05-01', sold: false }), order('38009', 1630)], start).kind, 'ignored');
   assert.deepEqual([decide(group(100, ['37340']), [order('37340', 1435, { reversed: true })], start).kind], ['goodwill']);
-  assert.equal(decide(group(1549), [order('1', 1549)], start).kind, 'review');       // no sign it came back: not reversed on a guess
+  assert.equal(decide(group(1549), [order('1', 1549)], start).kind, 'credit_note');   // the owner's ruling: the order's amount given back = not a sale
   assert.equal(decide(group(1500, [], 'Return Prime: Order Return'), [], start).kind, 'review');
 });
 
 test('a returned order refunded with more on top: credit note for the order, goodwill for the rest', () => {
   const d = decide(group(1749), [order('1', 1549, { returned: true })], start);
   assert.deepEqual([d.kind, d.extra], ['credit_note', 200]);
+});
+
+test('store credit for an order with no return recorded is still a credit note; the order it then bought is not it', () => {
+  const d = decide(group(1599), [order('1', 1549), order('2', 1599, { day: group(1599).date })], start);
+  assert.deepEqual([d.kind, d.order, d.extra], ['credit_note', '1', 50]);
 });

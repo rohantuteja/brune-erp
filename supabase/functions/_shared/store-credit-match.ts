@@ -62,6 +62,11 @@ export function decide(g: Group, orders: CustomerOrder[], booksStart: string): D
   if (back.length > 1) return { kind: 'review', reason: `more than one returned order fits: ${back.map(o => o.name).join(', ')}` };
   const old = orders.find(o => o.day < booksStart && like(o));
   if (old) return { kind: 'ignored', reason: `refund of order ${old.name}, from before the books` };
+  // the owner's ruling (26 Dec 2026, order 38205): store credit for an order's amount means it is not a sale, even when
+  // no return is recorded (a parcel the courier lost on the way back). Orders from the credit's own day are what it bought.
+  const lost = orders.filter(o => o.sold && !o.reversed && o.day < g.date && g.net - o.total >= -FEE_GAP && g.net - o.total <= GOODWILL_LIMIT);
+  if (lost.length === 1) return { kind: 'credit_note', order: lost[0].name, qty: lost[0].qty, extra: Math.max(0, r2(g.net - lost[0].total)), reason: `store credit given for order ${lost[0].name}` };
+  if (lost.length > 1) return { kind: 'review', reason: `more than one order fits: ${lost.map(o => o.name).join(', ')}` };
   if (g.net <= GOODWILL_LIMIT) {
     const mine = orders.filter(o => o.sold && g.orders.includes(o.name));
     const on = mine.find(o => o.reversed) ?? mine[0] ?? orders.find(o => o.sold);
