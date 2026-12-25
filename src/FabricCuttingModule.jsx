@@ -8,6 +8,7 @@ import { usePermissions } from './contexts/PermissionsContext';
 import { supabase } from './lib/supabase';
 import { marketplaceSyncNote, velocitySplit } from './lib/pipelineVelocity';
 import { unlistedStats, snapshotUnlisted } from './lib/unlistedStock';
+import { fabricCostPerPiece as styleFabricCost } from './lib/fabricCost';
 import UserManagementPage from './pages/UserManagementPage';
 import ShopifyInventoryPage from './pages/ShopifyInventoryPage';
 import LedgerSection from './pages/LedgerSection';
@@ -7157,25 +7158,7 @@ function AnalyticsPage({ inventory, fabricTypes, suppliers, runs, productionBatc
   }, [inventory, productionBatches, costings, getCostingTotal, runs, fabricTypes]);
 
   // ── Shopify Stock Value stats ────────────────────────────────────────
-  // Fabric cost of one piece of a style, or null when it has no costing.
-  const fabricCostPerPiece = (styleCode) => {
-    const costing = costings.find(c =>
-      (c.style_code || '').toUpperCase() === (styleCode || '').toUpperCase()
-    );
-    if (!costing) return null;
-    if (costing.fabric_cost_override != null) return parseFloat(costing.fabric_cost_override);
-    return (costing.fabric_lines || []).reduce((sum, line) => {
-      const ft = fabricTypes.find(f => f.id === line.fabric_type_id);
-      if (!ft?.supplier_rates?.length) return sum;
-      const maxCpm = Math.max(
-        ...ft.supplier_rates.map(r => {
-          if (ft.format === 'roll' && r.cost_per_kg && r.chadti > 0) return r.cost_per_kg / r.chadti;
-          return r.cost_per_m || 0;
-        }).filter(Boolean)
-      );
-      return sum + maxCpm * (parseFloat(line.avg_meters) || 0);
-    }, 0);
-  };
+  const fabricCostPerPiece = (styleCode) => styleFabricCost(styleCode, costings, fabricTypes);
 
   const shopifyStockStats = useMemo(() => {
     if (shopifyProducts.length === 0) return null;

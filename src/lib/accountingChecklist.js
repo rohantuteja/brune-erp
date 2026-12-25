@@ -186,6 +186,10 @@ export function buildChecklist(d) {
   }
 
   // The rent journal is made by the ERP; the electricity figure comes from the bill, so the owner enters it. The landlord's payment next month clears both.
+  // The stock journals need the month-end snapshots, taken on the last night of the month. Without them the file still goes, without stock.
+  if (d.stock) add('clear', d.stock.missing.length
+    ? { id: 'stock', title: 'No stock journals: a month-end stock count is missing', status: 'todo', detail: 'The file would carry the vouchers only, and Tally\'s stock would not match the ERP.', items: d.stock.missing }
+    : { id: 'stock', title: `Stock journals bring Tally to the ERP's month-end count`, status: 'done', detail: `${d.stock.journals} stock journal${d.stock.journals === 1 ? '' : 's'}. After importing, set the Standard Cost rates shown under the file below, so the rupees match too.`, link: null });
   if (d.electricityEntered !== undefined) add('clear', d.electricityEntered
     ? { id: 'electricity', title: 'Electricity for the month is entered', status: 'done', detail: 'A journal in "Your own entries" books it to Electricity Expenses.' }
     : { id: 'electricity', title: 'Electricity for the month not entered', status: 'todo', detail: `Add a journal under "Your own entries" dated ${dmy(end)}: debit Electricity Expenses, credit Rent Payable. The landlord's payment next month clears it.` });

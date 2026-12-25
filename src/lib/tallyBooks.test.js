@@ -386,3 +386,9 @@ test('an earlier month\'s deduction settles that month\'s gateway bills, so this
   assert.deepEqual(r.unpaid.filter(u => u.vendor === 'GoKwik'), []);
   assert.deepEqual(r.recoveries.find(x => x.doc === 'NOV-UTR').refs.map(x => x.name).sort(), ['NOV-1', 'NOV-2']);
 });
+
+test('wholesale cloth is booked to its own stock item, not to the ERP\'s shirting fabric', () => {
+  const b = bill({ id: 90, vendor: 'AGGARWAL TRADERS', vendor_id: 9, invoice_no: '2033', invoice_date: '2026-10-25', subtotal: 1870, tax: 93.5, total: 1964, lines: [{ hsn: '5208', qty: 10, rate: 187, unit: 'MTR', amount: 1870 }] });
+  const r = run({ bills: [b], vendors: [...vendors, { id: 9, name: 'AGGARWAL TRADERS', booking: 'purchase', gstin: '07AKFPR5912D1Z9', state_code: '07', tally_ledger_name: 'Aggarwal Traders' }], handled: [], bankLines: [] });
+  assert.equal(r.vouchers.find(v => v.billId === 90).items[0].name, 'Cotton Fabric for Ladies Dress');
+});

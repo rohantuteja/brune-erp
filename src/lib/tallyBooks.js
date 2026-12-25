@@ -16,6 +16,8 @@ export const BOOKS = {
   purchaseLedger: 'Purchase Raw Material', roundOff: 'ROUND OFF', bank: 'ICICI Bank',
   igst: 'IGST Input  UP', cgst: 'CGST Input UP', sgst: 'SGST Input UP',
   items: { KGS: 'KNITTED FABRIC', MTR: 'Shirting Fabric' },                      // by the unit the invoice line is billed in
+  // Cloth bought for the wholesale business is its own stock item in his Tally: the ERP does not count it, so the stock journals must not touch it.
+  wholesaleFabric: { supplier: /aggarwal traders/i, item: 'Cotton Fabric for Ladies Dress' },
   godown: 'Main Location', batch: 'Primary Batch',
   purchaseGroup: 'Purchase Accounts',                                              // a Tally GROUP: a payment filed here must be linked to a supplier
   // Receivables the order ledger already posts the bank credits of (one Receipt per UTR): these bank credits make no second voucher.
@@ -73,7 +75,8 @@ export function purchaseVoucher({ bill: b, vendor: v, tds, net, parked = false }
   const subtotal = Number(b.subtotal) || 0, tax = Number(b.tax) || 0, total = Number(b.total) || 0;
   const cgstSgst = /CGST/i.test(b.tax_type || '') && !/IGST/i.test(b.tax_type || '');
   const lines = Array.isArray(b.lines) ? b.lines : [];
-  const items = lines.map(l => ({ unit: unitOf(l), name: BOOKS.items[unitOf(l)], qty: Number(l.qty), rate: Number(l.rate), amount: Number(l.amount), hsn: l.hsn || l.sac || '', description: l.description || '' }));
+  const wholesale = BOOKS.wholesaleFabric.supplier.test(v.name || '');
+  const items = lines.map(l => ({ unit: unitOf(l), name: wholesale && unitOf(l) === 'MTR' ? BOOKS.wholesaleFabric.item : BOOKS.items[unitOf(l)], qty: Number(l.qty), rate: Number(l.rate), amount: Number(l.amount), hsn: l.hsn || l.sac || '', description: l.description || '' }));
   const itemsTotal = items.reduce((s, i) => s + i.amount, 0);
   const asItems = v.booking === 'purchase' && items.length > 0 && items.every(i => i.name && i.qty > 0 && Number.isFinite(i.amount)) && Math.abs(itemsTotal - subtotal) <= 1;
   const ledger = asItems || v.booking === 'purchase' ? BOOKS.purchaseLedger : b.expense_ledger || v.expense_ledger;   // one bill may be booked apart from the supplier's usual ledger
