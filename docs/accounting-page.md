@@ -236,3 +236,12 @@ so it holds only if that month's stock is in Tally.
   those dates (31 October knitted fabric jumped by ₹39,606 at the last purchase rate). The two sides of a Stock Journal need not balance.
 - **October is the accountant's month** (never imported from the ERP). At 31 October the accountant's books already hold the ERP's quantities for both fabrics, cutting
   and production; only dresses differ: 1,993 (listed) against 2,216, the 223 made and not listed. For that first month the ERP makes only that one entry (dated the last day), and "Stock entries only" on the Accounting page downloads it on its own.
+
+## Fee invoices kept out of payouts (26 Dec 2026, `src/lib/feeInvoices.js`)
+
+Easebuzz (monthly) and Myntra (fee invoices) keep their fee out of the payout, so the payout receipts book the fee and its GST, and no Tally entry carried the invoice number. Each such invoice in the month's GSTR-2B (or a bill of a tie-out supplier) now goes into the file as a `GST EXPENSES` voucher under its own number, followed by a journal `ERP/FR/<number>` that reverses the same amounts, dated the invoice date: **no ledger balance moves**, and the order ledger and receipts are unchanged.
+
+- An invoice already uploaded as a bill (ads, onboarding) is booked as a bill and left alone here.
+- Guard: a payer whose invoices carry more GST than its payouts booked in the month gets none of them, with a note on the Accounting page (one was paid separately: upload its bill).
+- Needs the month's GSTR-2B loaded (Myntra); Easebuzz also works from its uploaded bill.
+- In Tally's GSTR-2B report the reversal journal shows as a negative line next to the invoice.
