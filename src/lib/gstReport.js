@@ -72,6 +72,28 @@ export function reasonOf(d) {
   return d.issuedBy === 'unicommerce' ? 'Return (Unicommerce credit note)' : 'Credit note';
 }
 
+// ── Documents issued after their month's return was due ───────────────────────────────────────────────────────────
+// A credit note or invoice the ERP issues is sometimes dated in a month whose GSTR-1 (due the 11th of the next month) has
+// already gone in: it was numbered later. It is then declared in the return still open when it was issued, not in the month
+// of its date. The books (and Tally) keep its date. Numbering began on 18 Nov 2026 with October's documents, so it applies
+// to documents dated from November.
+export const LATE_FROM = '2026-11-01';
+const DUE_DAY = 11;
+const istDay = (ts) => new Date(Date.parse(ts) + 330 * 60000).toISOString().slice(0, 10);
+/** documents: rows of ledger_documents. Returns Map(number -> 'YYYY-MM' it is declared in) for the late ones only. */
+export function lateDeclarations(documents) {
+  const out = new Map();
+  for (const x of documents || []) {
+    const date = String(x.doc_date || '');
+    if (date < LATE_FROM || !x.issued_at) continue;
+    const issued = istDay(x.issued_at);
+    if (issued <= `${monthBounds(date.slice(0, 7)).next.slice(0, 7)}-${DUE_DAY}`) continue;
+    out.set(x.number, new Date(Date.parse(`${issued}T00:00:00Z`) - DUE_DAY * 86400000).toISOString().slice(0, 7));
+  }
+  return out;
+}
+const declaredIn = (e) => e.declared_month || String(e.entry_date).slice(0, 7);
+
 // ── Entries → documents ────────────────────────────────────────────────────────────────────────────────────────────
 // A document is one sale invoice, one credit note or one ERP fee invoice: the entries of one order, one voucher type and one
 // date that share a document number (or, for the ERP's own documents, a memo).
@@ -79,7 +101,7 @@ export function documentsOf(entries, orders, month) {
   const docs = new Map();
   for (const e of entries) {
     if (!GST_VOUCHERS.includes(e.voucher) || !GST_ACCOUNTS.includes(e.account)) continue;
-    if (month && String(e.entry_date).slice(0, 7) !== month) continue;
+    if (month && declaredIn(e) !== month) continue;
     const key = [e.order_name, e.voucher, e.entry_date, e.doc ?? e.memo ?? ''].join('|');
     let d = docs.get(key);
     if (!d) {
@@ -161,6 +183,16 @@ export function buildGstReport({ month, entries = [], orders = [], waiting = [] 
   for (const mp of MARKETPLACES) {
     if (mp.ecoGstin || !(totals[mp.id].sales.docs + totals[mp.id].returns.docs)) continue;
     checks.push({ id: `eco_${mp.id}`, level: 'warn', text: `${mp.label}'s sales this month (net taxable value ${totals[mp.id].net.taxable.toFixed(2)}) are in Table 7 and also go in Table 14(a) under ${mp.label}'s tax collector (TCS) GSTIN, which the ERP does not know yet. Read it on the GST portal (GSTR-2A, TCS credits) once ${mp.label} has filed, and add it to the ERP.` });
+  }
+  // Late documents: carried into this month from an earlier one, or dated this month and declared later (lateDeclarations).
+  const lateIn = docs.filter(d => String(d.date).slice(0, 7) !== month);
+  if (lateIn.length) {
+    checks.push({ id: 'late_in', level: 'info', text: `Includes ${lateIn.length} document${lateIn.length === 1 ? '' : 's'} dated in an earlier month but issued after that month's GSTR-1 was due (${lateIn.map(d => d.number).join(', ')}; taxable value ${lateIn.reduce((s, d) => r2(s + d.taxable), 0).toFixed(2)}).` });
+  }
+  const lateOut = documentsOf(entries.filter(e => String(e.entry_date).slice(0, 7) === month && declaredIn(e) !== month), byOrder);
+  if (lateOut.length) {
+    const to = [...new Set(entries.filter(e => String(e.entry_date).slice(0, 7) === month && declaredIn(e) !== month).map(e => monthLabel(e.declared_month)))].join(', ');
+    checks.push({ id: 'late_out', level: 'info', text: `${lateOut.length} document${lateOut.length === 1 ? '' : 's'} dated this month ${lateOut.length === 1 ? 'was' : 'were'} issued after its GSTR-1 was due, so ${lateOut.length === 1 ? 'it is' : 'they are'} declared in ${to}, not here (${lateOut.map(d => d.number).join(', ')}; taxable value ${lateOut.reduce((s, d) => r2(s + d.taxable), 0).toFixed(2)}). Tally keeps ${lateOut.length === 1 ? 'it' : 'them'} in this month.` });
   }
   const stateSum = states.reduce((s, r) => r2(s + r.net.taxable), 0);
   if (Math.abs(stateSum - totals.all.net.taxable) > 0.01) checks.push({ id: 'sums', level: 'error', text: `The state-wise table (${stateSum}) does not add up to the documents (${totals.all.net.taxable}). Do not use these figures.` });

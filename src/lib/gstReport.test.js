@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGstReport, stateTable, monthBounds, monthsBetween, monthLabel, documentsOf } from './gstReport.js';
+import { buildGstReport, stateTable, monthBounds, monthsBetween, monthLabel, documentsOf, lateDeclarations } from './gstReport.js';
 
 const e = (order_name, entry_date, voucher, account, debit, credit, extra = {}) => ({ order_name, entry_date, voucher, account, debit, credit, doc: null, issued_by: 'unicommerce', memo: '', part: null, qty: null, ...extra });
 const order = (order_name, channel, state, state_code, rate = '0.05', extra = {}) => ({ order_name, channel, state, state_code, rate, sale_date: '2026-10-03', invoice_date: '2026-10-03', notes: [], ...extra });
@@ -214,4 +214,25 @@ test('a marketplace whose tax collector GSTIN is not known is a check to act on,
   assert.match(c.text, /Nykaa Fashion's sales this month \(net taxable value 2245\.76\).*Table 14\(a\).*GSTR-2A, TCS credits/);
   assert.equal(buildGstReport({ month: '2026-10', entries, orders }).checks.find(x => x.id === 'eco_nykaa'), undefined);
   assert.equal(dec.checks.find(x => x.id === 'eco_myntra'), undefined);                  // Myntra's is known
+});
+
+test('a credit note issued after its month\'s GSTR-1 was due is declared in the open month', () => {
+  const late = lateDeclarations([
+    { number: 'ERP/CN/2627/0001', doc_date: '2026-10-05', issued_at: '2026-11-18T06:00:00Z' },   // October: numbered when numbering began, stays
+    { number: 'ERP/CN/2627/0095', doc_date: '2026-11-25', issued_at: '2026-12-25T21:00:00Z' },   // after 11 Dec: December
+    { number: 'ERP/CN/2627/0090', doc_date: '2026-11-20', issued_at: '2026-12-10T06:00:00Z' },   // before the due date: stays
+    { number: 'ERP/CN/2627/0110', doc_date: '2026-11-28', issued_at: '2027-01-05T06:00:00Z' },   // December's return still open
+  ]);
+  assert.deepEqual([...late], [['ERP/CN/2627/0095', '2026-12'], ['ERP/CN/2627/0110', '2026-12']]);
+
+  const line = { order_name: 'S1', entry_date: '2026-11-25', voucher: 'credit_note', doc: 'ERP/CN/2627/0095', issued_by: 'erp', declared_month: '2026-12' };
+  const lines = [{ ...line, account: 'GST SALES', debit: 100, credit: 0, part: 'goods' }, { ...line, account: 'IGST OUTPUT UP', debit: 5, credit: 0 }];
+  const who = [{ order_name: 'S1', channel: 'shopify', state: 'Maharashtra', state_code: '27', rate: '0.05' }];
+  const nov = buildGstReport({ month: '2026-11', entries: lines, orders: who });
+  assert.equal(nov.docs.returns.length, 0);
+  assert.ok(nov.checks.some(c => c.id === 'late_out' && /December 2026/.test(c.text)));
+  const dec = buildGstReport({ month: '2026-12', entries: lines, orders: who });
+  assert.equal(dec.totals.all.net.taxable, -100);
+  assert.equal(dec.docs.returns[0].date, '2026-11-25');
+  assert.ok(dec.checks.some(c => c.id === 'late_in'));
 });
