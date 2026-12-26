@@ -8,6 +8,7 @@ import { buildBooks, findRecoveries, BOOKS } from './tallyBooks.js';
 import { salaryWindow } from './tallyMonthEnd.js';
 import { manualVouchers, wholesaleRefs } from './manualEntries.js';
 import { tcsBooked, tcsVoucher } from './tcsFiled.js';
+import { feeInvoiceVouchers } from './feeInvoices.js';
 import { unprovenEasebuzz, unbookedSettlements } from './gokwikProof.js';
 import { fetchStock } from './stockData.js';
 
@@ -120,6 +121,11 @@ export async function fetchAccounting(supabase, month, today) {
   const tcs = { filed: tf.data ? Number(tf.data.amount) : null, booked: tcsBooked(entries), myntra: orders.some(o => o.channel === 'myntra') };
   const filedVoucher = tcsVoucher({ month, next, ...tcs });
   if (filedVoucher) books.vouchers.push(filedVoucher);
+
+  // Fee invoices kept out of payouts (Easebuzz, Myntra): entered under their own number and reversed, for GSTR-2B matching.
+  const fees = feeInvoiceVouchers({ month, bills, vendors, twoB: tb.data || [], entries });
+  books.vouchers.push(...fees.vouchers);
+  books.notes.push(...fees.notes);
 
   const used = [
     ...entries.map(e => e.account),
