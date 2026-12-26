@@ -36,6 +36,9 @@ the arithmetic is in the browser (`src/lib/gstReport.js`, tested), so the figure
   only for 14(b), so the 14(a) value is shown net of Myntra's credit notes to agree with Table 7, which the accountant should
   confirm. Amendments go in Table 14A.
 
+## Documents issued after the return was due (27 Dec 2026)
+An ERP credit note or invoice can be issued after the GSTR-1 of the month it is dated in has gone in (first case: six store credit notes dated November, numbered 26 Dec). It is declared in the return still open on the day it was issued: issued by the 11th of a month means the month before, later means that month (`lateDeclarations`, from `ledger_documents.issued_at`). The GST view, its Excel file and the GSTR-3B sheet all follow it and say so under Checks. The ledger and Tally keep the document's own date, so for such a month the GST sheet and Tally differ by exactly these documents. Documents dated before 1 Nov 2026 are left where they are (October's were numbered when numbering began). Limit: the ERP assumes the return goes in on the due date; a note issued after an early filing but before the 11th stays in the old month.
+
 ## What is on the page
 
 - A month picker (from the accounting start date; the last finished month is the default) and a switch: **All channels (Table 7)** (the default), **Myntra (Table 14)**, **Nykaa Fashion (Table 14)** in a month Nykaa sold, Shopify only.

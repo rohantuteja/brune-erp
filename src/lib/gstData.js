@@ -1,6 +1,6 @@
 // Reads one month of the stored order ledger for Analytics → GST. Read-only: ledger_entries and ledger_orders already exist
 // and are written only by the accounting-ledger function. The arithmetic is in gstReport.js.
-import { GST_ACCOUNTS, GST_VOUCHERS, monthBounds } from './gstReport.js';
+import { GST_ACCOUNTS, GST_VOUCHERS, monthBounds, lateDeclarations } from './gstReport.js';
 
 const PAGE = 1000;
 const CHUNK = 100;
@@ -29,10 +29,19 @@ export async function accountingStart(supabase) {
 /** { entries, orders, waiting } for `month` ('YYYY-MM'). Throws with a readable message when a read fails. */
 export async function fetchGstMonth(supabase, month) {
   const { from, next } = monthBounds(month);
-  const entries = await pages((a, b) => supabase.from('ledger_entries')
+  const lines = () => supabase.from('ledger_entries')
     .select('order_name, entry_date, voucher, account, debit, credit, doc, issued_by, memo, part, qty')
-    .gte('entry_date', from).lt('entry_date', next).in('voucher', GST_VOUCHERS).in('account', GST_ACCOUNTS)
-    .order('id').range(a, b));
+    .in('voucher', GST_VOUCHERS).in('account', GST_ACCOUNTS);
+  const dated = await pages((a, b) => lines().gte('entry_date', from).lt('entry_date', next).order('id').range(a, b));
+  const late = lateDeclarations(await pages((a, b) => supabase.from('ledger_documents')
+    .select('number, doc_date, issued_at').order('id').range(a, b)));
+  // Documents dated in an earlier month that this month's return declares.
+  const numbers = [...late].filter(([, m]) => m === month).map(([n]) => n);
+  const carried = [];
+  for (let i = 0; i < numbers.length; i += CHUNK) {
+    carried.push(...await pages((a, b) => lines().in('doc', numbers.slice(i, i + CHUNK)).lt('entry_date', from).order('id').range(a, b)));
+  }
+  const entries = [...dated, ...carried].map(e => late.has(e.doc) ? { ...e, declared_month: late.get(e.doc) } : e);
   const names = [...new Set(entries.map(e => e.order_name))];
   const orders = [];
   for (let i = 0; i < names.length; i += CHUNK) {
